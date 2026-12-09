@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Proryv Wallpaper</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="titlebar" data-tauri-drag-region>
+    <div class="tb-left" data-tauri-drag-region>
+      <span class="brand" data-tauri-drag-region><img src="logo.png" alt="" data-tauri-drag-region>Proryv Wallpaper</span>
+      <span class="ver" id="ver" data-tauri-drag-region>v0.1.0</span>
+    </div>
+    <div class="tb-right">
+      <button class="win-btn" id="btnMin" title="Свернуть"><svg class="i" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+      <button class="win-btn close" id="btnClose" title="Закрыть"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+  </div>
+
+  <div class="app">
+    <nav class="sidebar">
+      <a data-page="walls" class="active"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M3 14l5-5 4 4 3-3 6 6M8 21h8M12 17v4"/></svg>Обои</a>
+      <a data-page="video"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3"/></svg>Видео и звук</a>
+      <a data-page="saving"><svg class="i" viewBox="0 0 24 24"><path d="M13 3L5 14h6l-1 7 8-11h-6z"/></svg>Экономия</a>
+      <div class="grow"></div>
+      <button class="nav-update hidden" id="navUpdate"><b id="navUpdateText"></b><span>Обновить</span></button>
+      <a data-page="settings"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Настройки</a>
+      <a data-page="about"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>О программе</a>
+    </nav>
+
+    <main class="content">
+      <!-- Обои -->
+      <section class="page active" id="page-walls">
+        <div class="hero">
+          <svg class="waves" viewBox="0 0 520 260" preserveAspectRatio="none"></svg>
+          <div class="hero-main">
+            <div class="eyebrow" id="stLabel">ОБОИ ВЫКЛЮЧЕНЫ</div>
+            <div class="big"><span id="bigNum">0</span><span class="unit" id="bigUnit">МБ</span></div>
+            <div class="bar-sub" id="stSub">Добавьте картинку, GIF или видео — они встанут на рабочий стол под значки.</div>
+          </div>
+          <div class="hero-side">
+            <button class="btn primary" id="btnAdd">Добавить обои</button>
+            <button class="btn ghost" id="btnPause">Пауза</button>
+            <button class="btn ghost" id="btnNext">Следующие</button>
+          </div>
+          <div class="tip">
+            <p id="tip"></p>
+            <div class="dots" id="dots"></div>
+          </div>
+        </div>
+
+        <div id="monBlock" class="hidden">
+          <h2>Мониторы</h2>
+          <div class="list">
+            <label class="row-item"><div class="ri-text"><div>Одни обои на всех мониторах</div><small>Выключите, чтобы на каждом мониторе были свои.</small></div>
+              <span class="switch"><input type="checkbox" data-setting="same_on_all"><i></i></span></label>
+          </div>
+          <div class="monitors" id="monitors" data-raw></div>
+        </div>
+
+        <h2 id="plTitle">Ваши обои</h2>
+        <div class="grid" id="playlist"></div>
+        <p class="hint">Можно перетащить файлы прямо в окно. Картинки: JPG, PNG, WebP, BMP. Анимации: GIF. Видео: MP4, WebM, MKV, MOV, AVI, WMV.</p>
+      </section>
+
+      <!-- Видео и звук -->
+      <section class="page" id="page-video">
+        <h1>Видео и звук</h1>
+        <p class="sub">Видео декодирует видеокарта, а не процессор. Всё применяется сразу — кнопки «Сохранить» нет.</p>
+        <h2>Изображение</h2>
+        <div class="list">
+          <div class="row-item"><div class="ri-text"><div>Заполнение</div><small>Как вписать картинку или видео в экран.</small></div>
+            <select data-setting="fill"><option value="cover">Заполнить (обрезать края)</option><option value="contain">Вписать целиком</option><option value="stretch">Растянуть</option><option value="center">По центру, без масштаба</option></select></div>
+          <div class="row-item"><div class="ri-text"><div>Скорость видео</div></div>
+            <select data-setting="speed" data-num><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1">1× — обычная</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></div>
+          <label class="row-item"><div class="ri-text"><div>Повторять видео</div><small>Если выключить, после конца видео включатся следующие обои из списка.</small></div>
+            <span class="switch"><input type="checkbox" data-setting="loop_video"><i></i></span></label>
+        </div>
+        <h2>Звук</h2>
+        <div class="list">
+          <label class="row-item"><div class="ri-text"><div>Без звука</div><small>Звук видео выключен полностью.</small></div>
+            <span class="switch"><input type="checkbox" data-setting="muted"><i></i></span></label>
+          <div class="row-item" id="volRow"><div class="ri-text"><div>Громкость</div></div>
+            <span class="mono" id="volVal"></span><input type="range" min="0" max="100" step="1" data-setting="volume" class="range"></div>
+          <label class="row-item" id="deskRow"><div class="ri-text"><div>Звук только на рабочем столе</div><small>Когда рабочий стол закрыт окнами, обои замолкают. Звук идёт от одного видео — с главного монитора.</small></div>
+            <span class="switch"><input type="checkbox" data-setting="audio_desktop_only"><i></i></span></label>
+        </div>
+        <h2>Плейлист</h2>
+        <div class="list">
+          <div class="row-item"><div class="ri-text"><div>Менять обои</div><small>Если в списке несколько файлов.</small></div>
+            <select data-setting="change_minutes" data-num><option value="0">Не менять</option><option value="1">Каждую минуту</option><option value="5">Каждые 5 минут</option><option value="15">Каждые 15 минут</option><option value="30">Каждые 30 минут</option><option value="60">Каждый час</option><option value="180">Каждые 3 часа</option></select></div>
+          <label class="row-item"><div class="ri-text"><div>Вперемешку</div><small>Следующие обои выбираются случайно.</small></div>
+            <span class="switch"><input type="checkbox" data-setting="shuffle"><i></i></span></label>
+        </div>
+      </section>
+
+      <!-- Экономия -->
+      <section class="page" id="page-saving">
+        <div class="hero">
+          <svg class="waves" viewBox="0 0 520 260" preserveAspectRatio="none"></svg>
+          <div class="hero-main">
+            <div class="eyebrow">ПРОЦЕССОР</div>
+            <div class="big"><span id="cpuNum">0</span><span class="unit">%</span></div>
+            <div class="bar"><i id="cpuBar"></i></div>
+            <div class="bar-sub" id="memSub"></div>
+          </div>
+        </div>
+        <h2>Ставить на паузу</h2>
+        <div class="list">
+          <label class="row-item"><div class="ri-text"><div>Во время игры и в полноэкранных окнах</div><small>Видеокарта и процессор целиком достаются игре. Работает и для окон без рамок на весь экран.</small></div>
+            <span class="switch"><input type="checkbox" data-setting="pause_fullscreen"><i></i></span></label>
+          <label class="row-item"><div class="ri-text"><div>От батареи</div><small>Ноутбук без зарядки или включена экономия заряда — на экране остаётся неподвижный кадр.</small></div>
+            <span class="switch"><input type="checkbox" data-setting="pause_battery"><i></i></span></label>
+          <label class="row-item"><div class="ri-text"><div>Когда рабочий стол закрыт окнами</div><small>Если обои на мониторе не видно, крутить их незачем.</small></div>
+            <span class="switch"><input type="checkbox" data-setting="pause_covered"><i></i></span></label>
+          <div class="row-item"><div class="ri-text"><div>Выгружать из памяти</div><small>Если обои на паузе и их не видно, видео закрывается вместе с декодером и освобождает почти всю память. Потом продолжится с того же места.</small></div>
+            <select data-setting="unload_after" data-num><option value="5">Через 5 секунд</option><option value="10">Через 10 секунд</option><option value="30">Через 30 секунд</option><option value="60">Через минуту</option><option value="300">Через 5 минут</option></select></div>
+        </div>
+        <h2>Как это устроено</h2>
+        <div class="list">
+          <div class="row-item"><div class="ri-text"><div>Без браузера внутри</div><small>Обои рисует маленький нативный процесс: Media Foundation и видеокарта для видео, сама Windows — для картинок. Это окно настроек можно закрыть — обои останутся, а память от окна освободится.</small></div></div>
+          <div class="row-item"><div class="ri-text"><div>Картинка — почти 0 МБ</div><small>Готовый кадр отдаём Windows и тут же забываем: хранить его в своей памяти не нужно.</small></div></div>
+        </div>
+      </section>
+
+      <!-- Настройки -->
+      <section class="page" id="page-settings">
+        <h1>Настройки</h1>
+        <p class="sub">Всё сохраняется само — кнопки «Сохранить» нет.</p>
+        <h2>Запуск</h2>
+        <div class="list">
+          <label class="row-item"><div class="ri-text"><div>Запускать вместе с Windows</div><small>Обои появятся сразу после входа. Окно настроек при этом не открывается.</small></div>
+            <span class="switch"><input type="checkbox" data-setting="autostart"><i></i></span></label>
+          <div class="row-item"><div class="ri-text"><div>Выключить обои</div><small>Вернуть обычные обои Windows. Включить снова — кнопкой «Добавить обои» или из меню «Пуск».</small></div>
+            <button class="btn ghost sm" id="quitEngine">Выключить</button></div>
+        </div>
+        <h2>Внешний вид</h2>
+        <div class="list">
+          <div class="row-item"><div class="ri-text"><div>Тема</div><small>Тёмная, чёрная (для OLED-экранов) или светлая.</small></div>
+            <select data-setting="theme"><option value="dark">Тёмная</option><option value="black">Чёрная</option><option value="light">Светлая</option></select></div>
+          <div class="row-item"><div class="ri-text"><div>Акцентный цвет</div><small>Кнопки, прогресс и переключатели.</small></div>
+            <div class="swatches" id="swatches"></div></div>
+          <div class="row-item"><div class="ri-text"><div>Прозрачность окна</div><small>Сквозь окно размыто видны обои. Mica и Acrylic работают только в Windows 11.</small></div>
+            <select data-setting="backdrop"><option value="none">Нет</option><option value="mica">Mica</option><option value="acrylic">Acrylic</option></select></div>
+          <label class="row-item"><div class="ri-text"><div>Анимации</div><small>Отключите для слабых ПК.</small></div>
+            <span class="switch"><input type="checkbox" data-setting="animations"><i></i></span></label>
+        </div>
+        <h2>Язык и обновления</h2>
+        <div class="list">
+          <div class="row-item"><div class="ri-text"><div>Язык</div></div>
+            <select data-setting="language"><option value="system">Как в Windows</option><option value="ru" data-raw>Русский</option><option value="en">English</option></select></div>
+          <div class="row-item"><div class="ri-text"><div>Проверять обновления при запуске</div><small>Программа спросит у GitHub номер последней версии. Больше ничего не отправляется.</small></div>
+            <select data-setting="check_updates"><option value="ask">Спросить</option><option value="on">Да</option><option value="off">Нет</option></select></div>
+        </div>
+        <h2>Данные</h2>
+        <div class="list">
+          <div class="row-item"><div class="ri-text"><div>Сбросить настройки</div><small>Тема, цвет, звук и экономия вернутся к стандартным. Список обоев останется.</small></div>
+            <button class="btn ghost sm" id="resetAll">Сбросить</button></div>
+        </div>
+      </section>
+
+      <!-- О программе -->
+      <section class="page" id="page-about">
+        <div class="about">
+          <img class="logo" src="logo.png" alt="">
+          <h1>Proryv Wallpaper <span class="ver" id="aboutVer"></span></h1>
+          <p class="sub">Живые обои, которые не тормозят компьютер. Написано на Rust.</p>
+          <div class="list narrow">
+            <div class="row-item"><div class="ri-text"><div>Обновления</div><small id="upText">Новые версии ставятся прямо из программы.</small></div><button class="btn ghost sm" id="upBtn">Проверить</button></div>
+            <div class="row-item"><div class="ri-text"><div>Discord-сервер</div><small>Новости, помощь и другие утилиты Proryv.</small></div><button class="btn primary sm" data-discord>Открыть</button></div>
+            <div class="row-item"><div class="ri-text"><div>Лицензия</div></div><span class="mono">GPL-3.0</span></div>
+            <div class="row-item"><div class="ri-text"><div>Движок</div></div><span class="mono">Rust + Media Foundation</span></div>
+          </div>
+          <h2>Принципы</h2>
+        </div>
+        <div class="list narrow">
+          <div class="row-item"><div class="ri-text"><div>Бесплатно. Навсегда</div><small>Как и все утилиты Proryv — без подписок, платных версий и «премиума».</small></div></div>
+          <div class="row-item"><div class="ri-text"><div>Игры важнее обоев</div><small>Игра или окно на весь экран — обои на паузе и выгружены из памяти.</small></div></div>
+          <div class="row-item"><div class="ri-text"><div>Ваши обои Windows не трогаем</div><small>Живые обои рисуются поверх. Выключили программу — на месте ваша обычная картинка.</small></div></div>
+          <div class="row-item"><div class="ri-text"><div>Без рекламы и телеметрии</div><small>Открытый код, никакого сбора данных.</small></div></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal hidden" id="modal">
+    <div class="modal-box">
+      <h3 id="mTitle"></h3>
+      <p id="mText"></p>
+      <div class="modal-actions">
+        <button class="btn ghost" id="mCancel">Отмена</button>
+        <button class="btn primary" id="mOk">Да</button>
+      </div>
+    </div>
+  </div>
+  <div class="drop hidden" id="drop"><div>Отпустите, чтобы добавить обои</div></div>
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

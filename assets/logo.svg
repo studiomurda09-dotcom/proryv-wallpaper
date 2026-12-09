@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd59a"/>
+      <stop offset="1" stop-color="#f0624d"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#1d2328"/>
+  <!-- экран -->
+  <rect x="92" y="116" width="328" height="236" rx="28" fill="url(#g)"/>
+  <circle cx="330" cy="186" r="30" fill="#10181d"/>
+  <path d="M92 312l92-92 72 72 50-46 114 114v-8H92Z" fill="#10181d"/>
+  <rect x="92" y="116" width="328" height="236" rx="28" fill="none" stroke="url(#g)" stroke-width="12"/>
+  <!-- подставка -->
+  <path d="M206 404h100" stroke="url(#g)" stroke-width="22" stroke-linecap="round"/>
+  <path d="M256 360v40" stroke="url(#g)" stroke-width="22"/>
+</svg>
