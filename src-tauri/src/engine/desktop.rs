@@ -55,6 +55,10 @@ unsafe extern "system" fn layer_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         // Клики проходят насквозь — к рабочему столу.
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            super::picture::paint(h);
+            LRESULT(0)
+        }
         _ => DefWindowProcW(h, msg, wp, lp),
     }
 }
@@ -82,7 +86,7 @@ pub fn local_rect(host: &Host, m: &Monitor) -> RECT {
 }
 
 /// Слоёное (layered) дочернее окно: так его показывает и новый рабочий стол Windows 11.
-pub fn create_layer(host: &Host, m: &Monitor, opaque: bool) -> Option<HWND> {
+pub fn create_layer(host: &Host, m: &Monitor) -> Option<HWND> {
     let r = local_rect(host, m);
     unsafe {
         let h = CreateWindowExW(
@@ -101,10 +105,10 @@ pub fn create_layer(host: &Host, m: &Monitor, opaque: bool) -> Option<HWND> {
         )
         .map_err(|e| crate::settings::log(format!("окно обоев: {e}")))
         .ok()?;
-        if opaque {
-            // Для видео: содержимое рисует цепочка DXGI, окно целиком непрозрачное.
-            let _ = SetLayeredWindowAttributes(h, Default::default(), 255, LWA_ALPHA);
-        }
+        // Непрозрачное слоёное окно с обычной отрисовкой: видео рисует цепочка DXGI,
+        // картинки и GIF — WM_PAINT. UpdateLayeredWindow здесь не годится: Windows 11 24H2+
+        // такие дочерние окна внутри WorkerW не показывает.
+        let _ = SetLayeredWindowAttributes(h, Default::default(), 255, LWA_ALPHA);
         let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         Some(h)
     }

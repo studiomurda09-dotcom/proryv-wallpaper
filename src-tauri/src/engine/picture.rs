@@ -1,17 +1,18 @@
-//! Картинки и GIF. Кадр отдаётся окну через UpdateLayeredWindow — дальше его хранит
-//! и рисует сама Windows, поэтому у статичной картинки наша память почти не растёт.
+//! Картинки и GIF. Готовый кадр храним в DIB и копируем в окно; окно перерисовывает
+//! себя из него же (WM_PAINT). UpdateLayeredWindow для дочерних окон внутри WorkerW
+//! Windows 11 24H2+ на экран не выводит — поэтому обычная отрисовка.
 
 use crate::settings::place;
 use windows::{
-    core::{Result, HSTRING},
+    core::{w, Result, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{COLORREF, GENERIC_READ, HWND, POINT, SIZE},
+        Foundation::{GENERIC_READ, HANDLE, HWND},
         Graphics::{
             Gdi::*,
             Imaging::*,
         },
         System::Com::{CoCreateInstance, StructuredStorage::{PropVariantClear, PropVariantToUInt32, PROPVARIANT}, CLSCTX_INPROC_SERVER},
-        UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_OPAQUE},
+        UI::WindowsAndMessaging::{GetPropW, RemovePropW, SetPropW},
     },
 };
 
@@ -56,21 +57,38 @@ impl Dib {
         unsafe { std::slice::from_raw_parts_mut(self.bits as *mut u8, (self.w * self.h * 4) as usize) }
     }
 
+    /// Копирует кадр в окно и запоминает его для WM_PAINT.
     pub fn present(&self, hwnd: HWND) {
         unsafe {
-            let _ = UpdateLayeredWindow(
-                hwnd,
-                None,
-                None,
-                Some(&SIZE { cx: self.w, cy: self.h }),
-                Some(self.dc),
-                Some(&POINT::default()),
-                COLORREF(0),
-                None,
-                // Обои всегда непрозрачные — альфа-канал не нужен ни нам, ни DWM.
-                ULW_OPAQUE,
-            );
+            let _ = SetPropW(hwnd, PROP, Some(HANDLE(self.dc.0)));
+            let dc = GetDC(Some(hwnd));
+            let _ = BitBlt(dc, 0, 0, self.w, self.h, Some(self.dc), 0, 0, SRCCOPY);
+            ReleaseDC(Some(hwnd), dc);
         }
+    }
+}
+
+/// Свойство окна с HDC кадра — по нему окно перерисовывает себя.
+pub const PROP: PCWSTR = w!("ProryvWallpaperFrame");
+
+/// Перерисовка окна из сохранённого кадра (вызывается из WM_PAINT).
+pub fn paint(hwnd: HWND) {
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let dc = BeginPaint(hwnd, &mut ps);
+        let src = GetPropW(hwnd, PROP);
+        if !src.is_invalid() {
+            let r = ps.rcPaint;
+            let _ = BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(HDC(src.0)), r.left, r.top, SRCCOPY);
+        }
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+/// Перед тем как освободить кадр, отвязываем его от окна.
+pub fn forget(hwnd: HWND) {
+    unsafe {
+        let _ = RemovePropW(hwnd, PROP);
     }
 }
 
@@ -122,7 +140,7 @@ fn draw_into(f: &IWICImagingFactory, src: &IWICBitmapSource, fill: &str, dib: &m
 }
 
 /// Статичная картинка: рисуем один раз и сразу освобождаем всю память под кадр.
-pub fn show_image(hwnd: HWND, path: &str, fill: &str, w: i32, h: i32) -> Result<()> {
+pub fn show_image(hwnd: HWND, path: &str, fill: &str, w: i32, h: i32) -> Result<Dib> {
     let f = factory()?;
     unsafe {
         let dec = f.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
@@ -131,8 +149,8 @@ pub fn show_image(hwnd: HWND, path: &str, fill: &str, w: i32, h: i32) -> Result<
         dib.pixels().fill(BLACK);
         draw_into(&f, &frame.into(), fill, &mut dib)?;
         dib.present(hwnd);
+        Ok(dib)
     }
-    Ok(())
 }
 
 struct FrameInfo {

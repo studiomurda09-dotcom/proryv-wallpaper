@@ -45,7 +45,8 @@ const WM_TRAY: u32 = WM_APP + 50;
 
 enum Layer {
     Empty,
-    Image,
+    /// Кадр держим, пока картинка на экране: из него окно перерисовывает себя.
+    Image(#[allow(dead_code)] picture::Dib),
     Gif(Gif),
     Video(Video),
     /// Видео или GIF выгружены, пока их никто не видит.
@@ -168,6 +169,9 @@ impl Engine {
         if let Layer::Video(v) = &slot.layer {
             slot.pos = v.shared.position();
         }
+        if let Some(h) = slot.hwnd {
+            picture::forget(h);
+        }
         slot.layer = Layer::Empty; // здесь закрываются проигрыватель и декодер
         if let Some(h) = slot.hwnd.take() {
             unsafe {
@@ -195,7 +199,7 @@ impl Engine {
             slot.layer = Layer::Empty;
             return;
         };
-        let Some(h) = desktop::create_layer(&host, &slot.mon, kind == Kind::Video) else {
+        let Some(h) = desktop::create_layer(&host, &slot.mon) else {
             slot.layer = Layer::Error;
             return;
         };
@@ -203,7 +207,7 @@ impl Engine {
         let (w, hh) = (slot.mon.w, slot.mon.h);
         slot.layer = match kind {
             Kind::Image => match picture::show_image(h, &file, &fill, w, hh) {
-                Ok(()) => Layer::Image,
+                Ok(dib) => Layer::Image(dib),
                 Err(_) => Layer::Error,
             },
             Kind::Gif => match Gif::open(&file, &fill, w, hh) {
@@ -272,7 +276,7 @@ impl Engine {
                         v.send(Cmd::Fill(self.s.fill.clone()));
                         v.send(Cmd::Loop(self.s.loop_video));
                     }
-                    Layer::Image | Layer::Gif(_) => self.load(i, 0.0),
+                    Layer::Image(_) | Layer::Gif(_) => self.load(i, 0.0),
                     _ => {}
                 }
             }
@@ -423,7 +427,7 @@ impl Engine {
                     .into(),
                     state: match &sl.layer {
                         Layer::Empty => "empty",
-                        Layer::Image => "static",
+                        Layer::Image(_) => "static",
                         Layer::Error => "error",
                         Layer::Unloaded => "unloaded",
                         Layer::Gif(_) | Layer::Video(_) if sl.paused => "paused",
