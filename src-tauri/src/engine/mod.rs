@@ -88,6 +88,12 @@ struct Engine {
     rng: u64,
     last_status: String,
     taskbar_created: u32,
+    /// Час, по которому выбраны дневные или ночные обои.
+    hour: u32,
+}
+
+fn local_hour() -> u32 {
+    unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wHour as u32
 }
 
 thread_local! {
@@ -138,8 +144,9 @@ impl Engine {
         self.host = desktop::host();
         let mons = monitors::list();
         self.slots = Vec::new();
+        self.hour = local_hour();
         for m in mons {
-            let files = usable(self.s.files_for(&m.id));
+            let files = usable(self.s.files_for(&m.id, self.hour));
             let idx = self.first_index(files.len());
             self.slots.push(Slot {
                 mon: m,
@@ -264,7 +271,7 @@ impl Engine {
         if reload_all {
             // Заполнение и зацикливание меняются на ходу у видео — остальное проще перерисовать.
             for i in 0..self.slots.len() {
-                let files = usable(self.s.files_for(&self.slots[i].mon.id));
+                let files = usable(self.s.files_for(&self.slots[i].mon.id, self.hour));
                 if files != self.slots[i].files {
                     self.slots[i].idx = self.first_index(files.len());
                     self.slots[i].files = files;
@@ -281,22 +288,7 @@ impl Engine {
                 }
             }
         } else {
-            for i in 0..self.slots.len() {
-                let files = usable(self.s.files_for(&self.slots[i].mon.id));
-                if files != self.slots[i].files {
-                    let cur = self.slots[i].file().map(str::to_string);
-                    let keep = cur.as_ref().and_then(|c| files.iter().position(|f| f == c));
-                    self.slots[i].files = files;
-                    match keep {
-                        // Текущий файл остался в списке — не перезапускаем его.
-                        Some(k) => self.slots[i].idx = k,
-                        None => {
-                            self.slots[i].idx = self.first_index(self.slots[i].files.len());
-                            self.load(i, 0.0);
-                        }
-                    }
-                }
-            }
+            self.sync_files();
         }
         for slot in &mut self.slots {
             if let Layer::Video(v) = &slot.layer {
@@ -308,8 +300,35 @@ impl Engine {
         self.tick();
     }
 
+    /// Список обоев поменялся (правка или смена дня и ночи): показываем новый,
+    /// но текущий файл, если он остался в списке, не перезапускаем.
+    fn sync_files(&mut self) {
+        for i in 0..self.slots.len() {
+            let files = usable(self.s.files_for(&self.slots[i].mon.id, self.hour));
+            if files != self.slots[i].files {
+                let cur = self.slots[i].file().map(str::to_string);
+                let keep = cur.as_ref().and_then(|c| files.iter().position(|f| f == c));
+                self.slots[i].files = files;
+                match keep {
+                    Some(k) => self.slots[i].idx = k,
+                    None => {
+                        self.slots[i].idx = self.first_index(self.slots[i].files.len());
+                        self.load(i, 0.0);
+                    }
+                }
+            }
+        }
+    }
+
     /// Раз в секунду: решаем, что играть, что поставить на паузу, а что выгрузить.
     fn tick(&mut self) {
+        let hour = local_hour();
+        if hour != self.hour {
+            self.hour = hour;
+            if self.s.day_night {
+                self.sync_files();
+            }
+        }
         let mons: Vec<Monitor> = self.slots.iter().map(|s| s.mon.clone()).collect();
         let env = policy::sample(&mons);
         let s = &self.s;
@@ -645,6 +664,7 @@ pub fn run() {
             rng: seed,
             last_status: String::new(),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            hour: local_hour(),
         };
         ENGINE.with(|e| *e.borrow_mut() = Some(engine));
         tray(hwnd, NIM_ADD);

@@ -9,6 +9,7 @@
 - **Картинки, GIF и видео со звуком** как обои — под значками рабочего стола.
 - **Настройки видео:** громкость и выключение звука, звук только когда рабочий стол на виду, заполнение (заполнить / вписать / растянуть / по центру), скорость 0.25–2×, повтор.
 - **Плейлист:** несколько файлов, смена по таймеру, вперемешку.
+- **Обои день и ночь:** днём одни обои, ночью другие, время смены выбираете сами.
 - **Отдельные обои на каждый монитор** или одни на все.
 - **Пауза** во время игры и в окнах на весь экран (в том числе без рамок), от батареи и когда рабочий стол закрыт окнами. Если обоев не видно дольше 10 секунд (настраивается), видео выгружается вместе с декодером и потом продолжается с того же места.
 - Значок в трее (настройки, пауза, следующие обои, выход), автозапуск с Windows.
@@ -73,6 +74,7 @@ Live wallpaper for Windows that doesn't slow your PC down. Pictures, GIFs and vi
 - **Pictures, GIFs and video with sound** as wallpaper, under the desktop icons.
 - **Video settings:** volume and mute, sound only while the desktop is visible, fill (fill / fit / stretch / center), speed 0.25–2×, loop.
 - **Playlist:** several files, change on a timer, shuffle.
+- **Day and night:** one wallpaper by day, another by night, at the hours you choose.
 - **Separate wallpaper per monitor** or one for all.
 - **Pause** during games and full-screen windows (borderless too), on battery and when windows cover the desktop. If the wallpaper is hidden for more than 10 seconds (configurable), the video is unloaded together with its decoder and later resumes from the same spot.
 - Tray icon (settings, pause, next wallpaper, exit), start with Windows.

@@ -20,6 +20,8 @@ pub struct Screen {
     /// Устройство монитора или "all", когда на всех мониторах одни обои.
     pub id: String,
     pub files: Vec<String>,
+    /// Ночные обои — когда включён режим «день и ночь».
+    pub night_files: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -40,6 +42,11 @@ pub struct Settings {
     /// Смена обоев из списка, минут; 0 — не менять.
     pub change_minutes: u32,
     pub shuffle: bool,
+    /// Днём одни обои, ночью другие.
+    pub day_night: bool,
+    /// С какого часа день и с какого ночь, 0…23.
+    pub day_from: u32,
+    pub night_from: u32,
     pub pause_fullscreen: bool,
     pub pause_battery: bool,
     pub pause_covered: bool,
@@ -69,6 +76,9 @@ impl Default for Settings {
             loop_video: true,
             change_minutes: 0,
             shuffle: false,
+            day_night: false,
+            day_from: 7,
+            night_from: 21,
             pause_fullscreen: true,
             pause_battery: true,
             pause_covered: true,
@@ -93,7 +103,19 @@ impl Settings {
         let mut s: Settings = fs::read(Self::path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         s.speed = if s.speed.is_finite() { s.speed.clamp(0.25, 2.0) } else { 1.0 };
         s.volume = s.volume.min(100);
+        s.day_from = s.day_from.min(23);
+        s.night_from = s.night_from.min(23);
         s
+    }
+
+    /// Ночь ли сейчас по часам пользователя (hour — текущий час, 0…23).
+    pub fn is_night(&self, hour: u32) -> bool {
+        let (d, n) = (self.day_from, self.night_from);
+        if d == n {
+            return false;
+        }
+        // Обычно ночь переходит через полночь: с 21 до 7.
+        if n > d { hour >= n || hour < d } else { hour >= n && hour < d }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -104,10 +126,15 @@ impl Settings {
         fs::rename(tmp, Self::path())
     }
 
-    /// Список файлов для монитора.
-    pub fn files_for(&self, monitor: &str) -> Vec<String> {
+    /// Список файлов для монитора. Ночью — ночной, если режим включён и ночные обои есть.
+    pub fn files_for(&self, monitor: &str, hour: u32) -> Vec<String> {
         let id = if self.same_on_all { "all" } else { monitor };
-        self.screens.iter().find(|s| s.id == id).map(|s| s.files.clone()).unwrap_or_default()
+        let Some(s) = self.screens.iter().find(|s| s.id == id) else { return Vec::new() };
+        if self.day_night && self.is_night(hour) && !s.night_files.is_empty() {
+            s.night_files.clone()
+        } else {
+            s.files.clone()
+        }
     }
 }
 
@@ -222,6 +249,54 @@ mod tests {
         let (s, d) = place("center", 4000, 2000, 1920, 1080);
         assert_eq!(d, [0, 0, 1920, 1080]);
         assert!((s[0] - 0.26).abs() < 1e-3);
+    }
+
+    #[test]
+    fn day_and_night() {
+        let mut s = Settings { day_night: true, ..Default::default() };
+        s.screens.push(Screen { id: "all".into(), files: vec!["day.jpg".into()], night_files: vec!["night.mp4".into()] });
+        // По умолчанию день с 7, ночь с 21.
+        assert_eq!(s.files_for("A", 6), ["night.mp4"]);
+        assert_eq!(s.files_for("A", 7), ["day.jpg"]);
+        assert_eq!(s.files_for("A", 20), ["day.jpg"]);
+        assert_eq!(s.files_for("A", 21), ["night.mp4"]);
+        assert_eq!(s.files_for("A", 0), ["night.mp4"]);
+        // Ночь днём (кто работает ночью): ночь с 9 до 18.
+        (s.day_from, s.night_from) = (18, 9);
+        assert_eq!(s.files_for("A", 12), ["night.mp4"]);
+        assert_eq!(s.files_for("A", 19), ["day.jpg"]);
+        // Ночных обоев нет — показываем дневные.
+        s.screens[0].night_files.clear();
+        assert_eq!(s.files_for("A", 12), ["day.jpg"]);
+        // Режим выключен — всегда дневные.
+        s.screens[0].night_files = vec!["night.mp4".into()];
+        s.day_night = false;
+        assert_eq!(s.files_for("A", 12), ["day.jpg"]);
+        // Одинаковые часы — ночи нет.
+        (s.day_night, s.day_from, s.night_from) = (true, 8, 8);
+        assert_eq!(s.files_for("A", 23), ["day.jpg"]);
+    }
+
+    #[test]
+    fn day_and_night_per_monitor() {
+        let mut s = Settings { day_night: true, same_on_all: false, ..Default::default() };
+        s.screens.push(Screen { id: "A".into(), files: vec!["a-day.jpg".into()], night_files: vec!["a-night.mp4".into()] });
+        s.screens.push(Screen { id: "B".into(), files: vec!["b-day.gif".into()], night_files: Vec::new() });
+        // Переход через полночь: 23 → 0 → 6 → 7.
+        for (hour, a, b) in [(23, "a-night.mp4", "b-day.gif"), (0, "a-night.mp4", "b-day.gif"), (6, "a-night.mp4", "b-day.gif"), (7, "a-day.jpg", "b-day.gif")] {
+            assert_eq!(s.files_for("A", hour), [a], "монитор A в {hour}:00");
+            assert_eq!(s.files_for("B", hour), [b], "монитор B в {hour}:00");
+        }
+        // Монитор без своего списка — пусто, чужие обои не берём.
+        assert!(s.files_for("C", 23).is_empty());
+    }
+
+    #[test]
+    fn old_settings_still_load() {
+        let s: Settings = serde_json::from_str(r#"{"screens":[{"id":"all","files":["a.jpg"]}],"volume":30}"#).unwrap();
+        assert!(!s.day_night);
+        assert_eq!(s.files_for("X", 23), ["a.jpg"]);
+        assert_eq!(s.volume, 30);
     }
 
     #[test]

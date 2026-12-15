@@ -242,3 +242,10 @@ body.theme-light .modal-box, body.theme-light .toast { box-shadow: 0 10px 30px r
 .drop { position: fixed; inset: 0; z-index: 25; display: grid; place-items: center; background: rgba(0,0,0,.55); pointer-events: none; }
 .drop div { padding: 26px 34px; border-radius: 14px; border: 2px dashed var(--accent); background: var(--popup); font: 600 16px var(--display); }
 .nav-update { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 4px 8px; padding: 10px 12px; border: 0; border-radius: 8px; background: var(--accent); color: var(--accent-fg); font: 13px var(--font); }
+
+/* День и ночь: какой список обоев редактируем */
+.dn { display: flex; align-items: center; gap: 12px; margin: -2px 0 12px; }
+.seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 9px; background: var(--control); border: 1px solid var(--control-border); }
+.seg button { border: 0; background: none; color: var(--text-2); font: inherit; font-size: 13px; padding: 6px 14px; border-radius: 6px; cursor: pointer; }
+.seg button:hover { color: var(--text); }
+.seg button.on { background: var(--accent); color: var(--accent-fg); }

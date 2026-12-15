@@ -1,6 +1,6 @@
 [package]
 name = "proryv-wallpaper"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Proryv Wallpaper — лёгкие обои и живые обои для Windows"
@@ -40,6 +40,7 @@ features = [
   "Win32_System_ProcessStatus",
   "Win32_System_RemoteDesktop",
   "Win32_System_Registry",
+  "Win32_System_SystemInformation",
   "Win32_System_SystemServices",
   "Win32_System_Threading",
   "Win32_System_Variant",

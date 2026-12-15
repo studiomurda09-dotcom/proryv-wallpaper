@@ -101,19 +101,49 @@ let current = "all"; // какой экран сейчас редактируе�
 let info = { running: false, memory: 0, cpu: 0, status: null };
 const thumbs = new Map();
 
+let part = "day"; // какой список правим в режиме «день и ночь»
+
 function screenId() {
   return settings.same_on_all ? "all" : current;
 }
+const listKey = () => (settings.day_night && part === "night" ? "night_files" : "files");
 function filesOf(id) {
   const s = settings.screens.find((x) => x.id === id);
-  return s ? s.files : [];
+  return (s && s[listKey()]) || [];
 }
 function setFiles(id, files) {
-  const s = settings.screens.find((x) => x.id === id);
-  if (s) s.files = files;
-  else settings.screens.push({ id, files });
+  let s = settings.screens.find((x) => x.id === id);
+  if (!s) settings.screens.push((s = { id, files: [], night_files: [] }));
+  s[listKey()] = files;
   saveSoon(0);
   renderWalls();
+}
+
+/* Та же формула, что в движке (settings.rs, is_night). */
+function isNight(hour) {
+  const d = settings.day_from, n = settings.night_from;
+  if (d === n) return false;
+  return n > d ? hour >= n || hour < d : hour >= n && hour < d;
+}
+const hh = (h) => String(h).padStart(2, "0") + ":00";
+document.querySelectorAll("select.hours").forEach((s) => (s.innerHTML = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${hh(h)}</option>`).join("")));
+$("#dnSeg").onclick = (e) => {
+  if (!e.target.dataset.dn) return;
+  part = e.target.dataset.dn;
+  renderWalls();
+};
+
+function renderDayNight() {
+  const on = settings.day_night;
+  $("#dnBlock").classList.toggle("hidden", !on);
+  $("#dayRow").classList.toggle("off", !on);
+  $("#nightRow").classList.toggle("off", !on);
+  if (!on) return;
+  document.querySelectorAll("#dnSeg button").forEach((b) => b.classList.toggle("on", b.dataset.dn === part));
+  const night = isNight(new Date().getHours());
+  $("#dnNow").textContent = night
+    ? L(`Сейчас ночь · день с ${hh(settings.day_from)}`, `Night now · day from ${hh(settings.day_from)}`)
+    : L(`Сейчас день · ночь с ${hh(settings.night_from)}`, `Day now · night from ${hh(settings.night_from)}`);
 }
 
 function renderMonitors() {
@@ -146,6 +176,7 @@ function statusFor(id) {
 
 function renderWalls() {
   renderMonitors();
+  renderDayNight();
   const id = screenId();
   const files = filesOf(id);
   const idx = monitors.findIndex((m) => m.id === id);
@@ -226,7 +257,7 @@ const REASON = {
 
 function renderInfo() {
   const st = info.status;
-  const any = settings.screens.some((s) => s.files.length);
+  const any = settings.screens.some((s) => s.files.length || (settings.day_night && (s.night_files || []).length));
   const scr = st && st.screens.find((s) => s.state !== "empty");
   let label, sub;
   if (!info.running) {
@@ -267,6 +298,7 @@ async function poll() {
   if (document.hidden) return;
   info = await invoke("engine_info").catch(() => info);
   renderInfo();
+  if (settings) renderDayNight(); // окно могло быть открыто, пока наступила ночь
 }
 setInterval(poll, 1500);
 
@@ -326,7 +358,8 @@ function setSetting(key, value) {
   settings[key] = value;
   if (key === "language") return switchLang();
   syncControls();
-  if (key === "same_on_all") renderWalls();
+  if (key === "day_night" && value) part = isNight(new Date().getHours()) ? "night" : "day";
+  if (["same_on_all", "day_night", "day_from", "night_from"].includes(key)) renderWalls();
   saveSoon();
 }
 
@@ -422,7 +455,7 @@ window.addEventListener("resize", () => settings && renderMonitors());
 
 /* ---------- Заглушка для просмотра в обычном браузере ---------- */
 function mockInvoke(cmd, args) {
-  const DEF = { same_on_all: false, screens: [{ id: "A", files: ["C:\\Обои\\Ночной город.mp4", "C:\\Обои\\горы.jpg", "C:\\Обои\\пиксели.gif"] }], fill: "cover", volume: 40, muted: true, audio_desktop_only: true, speed: 1, loop_video: true, change_minutes: 0, shuffle: false, pause_fullscreen: true, pause_battery: true, pause_covered: true, unload_after: 10, autostart: true, check_updates: "off", language: savedLang, theme: "dark", accent: "#ff8a5c", backdrop: "none", animations: true };
+  const DEF = { same_on_all: false, screens: [{ id: "A", files: ["C:\\Обои\\Ночной город.mp4", "C:\\Обои\\горы.jpg", "C:\\Обои\\пиксели.gif"] }], fill: "cover", volume: 40, muted: true, audio_desktop_only: true, speed: 1, loop_video: true, change_minutes: 0, shuffle: false, day_night: false, day_from: 7, night_from: 21, pause_fullscreen: true, pause_battery: true, pause_covered: true, unload_after: 10, autostart: true, check_updates: "off", language: savedLang, theme: "dark", accent: "#ff8a5c", backdrop: "none", animations: true };
   mockInvoke.s ||= structuredClone(DEF);
   switch (cmd) {
     case "get_settings": return Promise.resolve(structuredClone(mockInvoke.s));

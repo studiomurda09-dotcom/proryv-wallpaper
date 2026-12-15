@@ -10,7 +10,7 @@
   <div class="titlebar" data-tauri-drag-region>
     <div class="tb-left" data-tauri-drag-region>
       <span class="brand" data-tauri-drag-region><img src="logo.png" alt="" data-tauri-drag-region>Proryv Wallpaper</span>
-      <span class="ver" id="ver" data-tauri-drag-region>v0.1.2</span>
+      <span class="ver" id="ver" data-tauri-drag-region>v0.2.0</span>
     </div>
     <div class="tb-right">
       <button class="win-btn" id="btnMin" title="Свернуть"><svg class="i" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
@@ -60,6 +60,10 @@
         </div>
 
         <h2 id="plTitle">Ваши обои</h2>
+        <div class="dn hidden" id="dnBlock">
+          <div class="seg" id="dnSeg"><button data-dn="day">День</button><button data-dn="night">Ночь</button></div>
+          <small class="mono" id="dnNow"></small>
+        </div>
         <div class="grid" id="playlist"></div>
         <p class="hint">Можно перетащить файлы прямо в окно. Картинки: JPG, PNG, WebP, BMP. Анимации: GIF. Видео: MP4, WebM, MKV, MOV, AVI, WMV.</p>
       </section>
@@ -92,6 +96,12 @@
             <select data-setting="change_minutes" data-num><option value="0">Не менять</option><option value="1">Каждую минуту</option><option value="5">Каждые 5 минут</option><option value="15">Каждые 15 минут</option><option value="30">Каждые 30 минут</option><option value="60">Каждый час</option><option value="180">Каждые 3 часа</option></select></div>
           <label class="row-item"><div class="ri-text"><div>Вперемешку</div><small>Следующие обои выбираются случайно.</small></div>
             <span class="switch"><input type="checkbox" data-setting="shuffle"><i></i></span></label>
+          <label class="row-item"><div class="ri-text"><div>Обои день и ночь</div><small>Днём одни обои, ночью другие. Ночные добавляются на вкладке «Обои».</small></div>
+            <span class="switch"><input type="checkbox" data-setting="day_night"><i></i></span></label>
+          <div class="row-item" id="dayRow"><div class="ri-text"><div>День начинается</div></div>
+            <select data-setting="day_from" data-num class="hours"></select></div>
+          <div class="row-item" id="nightRow"><div class="ri-text"><div>Ночь начинается</div></div>
+            <select data-setting="night_from" data-num class="hours"></select></div>
         </div>
       </section>
 
