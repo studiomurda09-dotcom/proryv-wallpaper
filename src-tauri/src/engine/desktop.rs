@@ -5,7 +5,7 @@
 use windows::{
     core::{w, BOOL, PCWSTR},
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::MapWindowPoints,
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::*,
@@ -86,7 +86,8 @@ pub fn local_rect(host: &Host, m: &Monitor) -> RECT {
 }
 
 /// Слоёное (layered) дочернее окно: так его показывает и новый рабочий стол Windows 11.
-pub fn create_layer(host: &Host, m: &Monitor) -> Option<HWND> {
+/// alpha — начальная непрозрачность: при плавной смене окно сначала не видно.
+pub fn create_layer(host: &Host, m: &Monitor, alpha: u8) -> Option<HWND> {
     let r = local_rect(host, m);
     unsafe {
         let h = CreateWindowExW(
@@ -105,12 +106,18 @@ pub fn create_layer(host: &Host, m: &Monitor) -> Option<HWND> {
         )
         .map_err(|e| crate::settings::log(format!("окно обоев: {e}")))
         .ok()?;
-        // Непрозрачное слоёное окно с обычной отрисовкой: видео рисует цепочка DXGI,
+        // Слоёное окно с обычной отрисовкой: видео рисует цепочка DXGI,
         // картинки и GIF — WM_PAINT. UpdateLayeredWindow здесь не годится: Windows 11 24H2+
         // такие дочерние окна внутри WorkerW не показывает.
-        let _ = SetLayeredWindowAttributes(h, Default::default(), 255, LWA_ALPHA);
+        set_alpha(h, alpha);
         let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         Some(h)
+    }
+}
+
+pub fn set_alpha(h: HWND, alpha: u8) {
+    unsafe {
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), alpha, LWA_ALPHA);
     }
 }
 

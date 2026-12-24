@@ -4,7 +4,7 @@ mod settings;
 mod shell;
 mod updater;
 
-use settings::{Settings, MSG_NEXT, MSG_RELOAD, MSG_TOGGLE_PAUSE};
+use settings::{Settings, MSG_KEYS_OFF, MSG_NEXT, MSG_RELOAD, MSG_TOGGLE_PAUSE};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -61,6 +61,7 @@ fn engine_cmd(cmd: String) {
     match cmd.as_str() {
         "pause" => drop(shell::post(MSG_TOGGLE_PAUSE)),
         "next" => drop(shell::post(MSG_NEXT)),
+        "keys_off" => drop(shell::post(MSG_KEYS_OFF)),
         "quit" => shell::quit_engine(),
         "start" => shell::start_engine(),
         _ => {}

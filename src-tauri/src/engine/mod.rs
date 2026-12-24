@@ -3,7 +3,11 @@
 //! Окно настроек — другой процесс; он пишет settings.json и присылает сюда MSG_RELOAD.
 
 mod desktop;
+mod fade;
+mod fail;
+mod keys;
 mod picture;
+mod playlist;
 mod policy;
 mod video;
 
@@ -12,8 +16,10 @@ use crate::{
     settings::*,
 };
 use picture::Gif;
+use playlist::{Pick, Recheck};
 use std::{
     cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
     process::Command,
     sync::atomic::Ordering,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -31,6 +37,7 @@ use windows::{
             RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION},
         },
         UI::{
+            Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey},
             HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
             Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW},
             WindowsAndMessaging::*,
@@ -40,8 +47,14 @@ use windows::{
 
 const TIMER_TICK: usize = 1;
 const TIMER_REBUILD: usize = 2;
+const TIMER_FADE: usize = 3;
+const TIMER_KEYS: usize = 4;
 const TIMER_GIF: usize = 100;
 const WM_TRAY: u32 = WM_APP + 50;
+/// Фоновая проверка пропавших файлов закончилась; LPARAM — Box<Vec<String>> с найденными.
+const WM_FOUND: u32 = WM_APP + 51;
+const KEY_PAUSE: i32 = 1;
+const KEY_NEXT: i32 = 2;
 
 enum Layer {
     Empty,
@@ -54,12 +67,27 @@ enum Layer {
     Error,
 }
 
+/// Прежние обои под новыми, пока идёт плавная смена.
+struct Prev {
+    hwnd: HWND,
+    layer: Layer,
+    /// None — новые ещё готовят первый кадр, старые продолжают играть.
+    started: Option<Instant>,
+}
+
 struct Slot {
     mon: Monitor,
+    /// Только те файлы из настроек, которые сейчас есть на диске.
     files: Vec<String>,
     idx: usize,
     hwnd: Option<HWND>,
     layer: Layer,
+    prev: Option<Prev>,
+    /// Файл пропал с диска, вместо него показано другое: вернётся — покажем его.
+    wanted: Option<String>,
+    /// С какими заполнением и скоростью открыт текущий файл.
+    fill: String,
+    speed: f64,
     changed_at: Instant,
     hidden_since: Option<Instant>,
     /// Где остановилось выгруженное видео.
@@ -90,6 +118,14 @@ struct Engine {
     taskbar_created: u32,
     /// Час, по которому выбраны дневные или ночные обои.
     hour: u32,
+    /// Файлы из настроек, которых нет на диске (внешний диск ещё не подключён).
+    missing: BTreeSet<String>,
+    recheck: Recheck,
+    /// Проверка пропавших файлов уже идёт в своём потоке.
+    checking: bool,
+    /// Файлы, которые не открылись, и почему.
+    bad: BTreeMap<String, &'static str>,
+    keys_busy: Vec<String>,
 }
 
 fn local_hour() -> u32 {
@@ -121,8 +157,17 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn usable(files: Vec<String>) -> Vec<String> {
-    files.into_iter().filter(|f| kind_of(f).is_some() && std::path::Path::new(f).is_file()).collect()
+/// Закрывает проигрыватель или кадр вместе с окном.
+fn close(hwnd: Option<HWND>, layer: Layer) {
+    if let Some(h) = hwnd {
+        picture::forget(h);
+    }
+    drop(layer); // здесь закрываются проигрыватель и декодер
+    if let Some(h) = hwnd {
+        unsafe {
+            let _ = DestroyWindow(h);
+        }
+    }
 }
 
 impl Engine {
@@ -141,19 +186,27 @@ impl Engine {
     /// Пересоздаёт всё: мониторы, окна, проигрыватели.
     fn rebuild(&mut self) {
         self.clear();
+        self.scan();
+        self.bad.clear();
         self.host = desktop::host();
         let mons = monitors::list();
         self.slots = Vec::new();
         self.hour = local_hour();
         for m in mons {
-            let files = usable(self.s.files_for(&m.id, self.hour));
+            let all = self.s.files_for(&m.id, self.hour);
+            let files = self.present(&all);
             let idx = self.first_index(files.len());
+            let wanted = all.into_iter().next().filter(|f| !self.s.shuffle && self.missing.contains(f));
             self.slots.push(Slot {
                 mon: m,
                 files,
                 idx,
                 hwnd: None,
                 layer: Layer::Empty,
+                prev: None,
+                wanted,
+                fill: String::new(),
+                speed: 1.0,
                 changed_at: Instant::now(),
                 hidden_since: None,
                 pos: 0.0,
@@ -163,9 +216,74 @@ impl Engine {
             });
         }
         for i in 0..self.slots.len() {
-            self.load(i, 0.0);
+            self.load(i, 0.0, false);
         }
         self.tick();
+    }
+
+    /// Ищет на диске все файлы из настроек, чтобы потом переключаться без обращений к нему.
+    fn scan(&mut self) {
+        let all = self.s.screens.iter().flat_map(|s| s.files.iter().chain(&s.night_files));
+        self.missing = all.filter(|f| !std::path::Path::new(f).is_file()).cloned().collect();
+        self.recheck = Recheck::new(Instant::now());
+    }
+
+    fn present(&self, files: &[String]) -> Vec<String> {
+        files.iter().filter(|f| kind_of(f).is_some() && !self.missing.contains(*f)).cloned().collect()
+    }
+
+    /// Пропавшие файлы ищем в отдельном потоке: отключённый сетевой диск отвечает долго.
+    fn look_for_missing(&mut self) {
+        if self.missing.is_empty() || self.checking || !self.recheck.due(Instant::now()) {
+            return;
+        }
+        self.checking = true;
+        let list: Vec<String> = self.missing.iter().cloned().collect();
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let found: Vec<String> = list.into_iter().filter(|f| std::path::Path::new(f).is_file()).collect();
+            let p = Box::into_raw(Box::new(found));
+            unsafe {
+                if PostMessageW(Some(HWND(hwnd as _)), WM_FOUND, WPARAM(0), LPARAM(p as isize)).is_err() {
+                    drop(Box::from_raw(p));
+                }
+            }
+        });
+    }
+
+    fn found(&mut self, files: Vec<String>) {
+        self.checking = false;
+        if files.is_empty() {
+            return;
+        }
+        for f in files {
+            self.missing.remove(&f);
+        }
+        self.sync_files();
+        self.tick();
+    }
+
+    /// Занимает горячие клавиши и запоминает, какие уже заняты другой программой.
+    fn bind_keys(&mut self) {
+        self.release_keys();
+        self.keys_busy.clear();
+        for (id, name, key) in [(KEY_PAUSE, "pause", &self.s.hotkey_pause), (KEY_NEXT, "next", &self.s.hotkey_next)] {
+            if key.is_empty() {
+                continue;
+            }
+            let ok = keys::parse(key).is_some_and(|(mods, vk)| unsafe { RegisterHotKey(Some(self.hwnd), id, mods, vk) }.is_ok());
+            if !ok {
+                self.keys_busy.push(name.into());
+            }
+        }
+    }
+
+    fn release_keys(&self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_KEYS);
+            let _ = UnregisterHotKey(Some(self.hwnd), KEY_PAUSE);
+            let _ = UnregisterHotKey(Some(self.hwnd), KEY_NEXT);
+        }
     }
 
     fn unload_slot(&mut self, i: usize) {
@@ -176,16 +294,93 @@ impl Engine {
         if let Layer::Video(v) = &slot.layer {
             slot.pos = v.shared.position();
         }
-        if let Some(h) = slot.hwnd {
-            picture::forget(h);
+        if let Some(p) = slot.prev.take() {
+            close(Some(p.hwnd), p.layer);
         }
-        slot.layer = Layer::Empty; // здесь закрываются проигрыватель и декодер
-        if let Some(h) = slot.hwnd.take() {
-            unsafe {
-                let _ = DestroyWindow(h);
+        close(slot.hwnd.take(), std::mem::replace(&mut slot.layer, Layer::Empty));
+        slot.muted = None;
+    }
+
+    /// Освобождает место для новых обоев, оставляя прежние на экране до конца плавной смены.
+    fn retire(&mut self, i: usize) {
+        let slot = &mut self.slots[i];
+        if slot.prev.as_ref().is_some_and(|p| p.started.is_none()) {
+            // Новые так и не показались (быстро нажали «Следующие» или файл не открылся).
+            close(slot.hwnd.take(), std::mem::replace(&mut slot.layer, Layer::Empty));
+            slot.muted = None;
+            return;
+        }
+        self.end_fade(i);
+        let slot = &mut self.slots[i];
+        match (slot.hwnd, &slot.layer) {
+            (Some(hwnd), Layer::Image(_) | Layer::Gif(_) | Layer::Video(_)) => {
+                slot.hwnd = None;
+                slot.prev = Some(Prev { hwnd, layer: std::mem::replace(&mut slot.layer, Layer::Empty), started: None });
+                slot.muted = None;
+            }
+            _ => self.unload_slot(i),
+        }
+    }
+
+    /// Сразу показывает новые обои целиком и закрывает прежние.
+    fn end_fade(&mut self, i: usize) {
+        let slot = &mut self.slots[i];
+        if let Some(p) = slot.prev.take() {
+            if let Some(h) = slot.hwnd {
+                desktop::set_alpha(h, 255);
+            }
+            close(Some(p.hwnd), p.layer);
+            if p.started.is_none() {
+                self.wake_gif(i);
             }
         }
-        slot.muted = None;
+    }
+
+    /// Запускает анимацию GIF, если это он и не пауза.
+    fn wake_gif(&self, i: usize) {
+        let slot = &self.slots[i];
+        if matches!(&slot.layer, Layer::Gif(g) if g.frames() > 1) && !slot.paused {
+            unsafe { SetTimer(Some(self.hwnd), TIMER_GIF + i, 50, None) };
+        }
+    }
+
+    /// Шаг плавной смены на всех мониторах сразу.
+    fn fade_step(&mut self) {
+        let mut active = false;
+        for i in 0..self.slots.len() {
+            let slot = &mut self.slots[i];
+            let ready = match &slot.layer {
+                Layer::Video(v) => v.shared.shown.load(Ordering::SeqCst) || slot.changed_at.elapsed() > fade::WAIT,
+                Layer::Error => false, // чем заменить — решит tick
+                _ => true,
+            };
+            let (Some(p), Some(h)) = (&mut slot.prev, slot.hwnd) else { continue };
+            match p.started {
+                None if ready => {
+                    p.started = Some(Instant::now());
+                    // Дальше прежние обои — неподвижный кадр: два видео сразу не декодируем.
+                    if let Layer::Video(v) = &p.layer {
+                        v.send(Cmd::Pause);
+                    }
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd), TIMER_GIF + i);
+                    }
+                    self.wake_gif(i);
+                    active = true;
+                }
+                None => active = true,
+                Some(t) if t.elapsed() >= fade::TIME => self.end_fade(i),
+                Some(t) => {
+                    desktop::set_alpha(h, fade::alpha(t.elapsed()));
+                    active = true;
+                }
+            }
+        }
+        if !active {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_FADE);
+            }
+        }
     }
 
     fn clear(&mut self) {
@@ -195,69 +390,129 @@ impl Engine {
     }
 
     /// Показывает текущий файл монитора. Видео сразу на паузе, если сейчас пауза.
-    fn load(&mut self, i: usize, start: f64) {
-        self.unload_slot(i);
+    /// smooth — плавно сменить то, что на экране (если это включено и уместно).
+    fn load(&mut self, i: usize, start: f64, smooth: bool) {
+        if smooth && self.s.fade && fade::allowed(self.slots[i].reason) {
+            self.retire(i);
+        } else {
+            self.unload_slot(i);
+        }
         let Some(host) = self.host else { return };
-        let fill = self.s.fill.clone();
         let paused = self.slots[i].paused;
-        let (volume, speed, looped) = (self.s.volume as f64 / 100.0, self.s.speed, self.s.loop_video);
+        let (volume, looped) = (self.s.volume as f64 / 100.0, self.s.loop_video);
         let slot = &mut self.slots[i];
+        slot.changed_at = Instant::now();
         let (Some(file), Some(kind)) = (slot.file().map(str::to_string), slot.kind()) else {
-            slot.layer = Layer::Empty;
+            self.unload_slot(i);
             return;
         };
-        let Some(h) = desktop::create_layer(&host, &slot.mon) else {
-            slot.layer = Layer::Error;
+        let fill = self.s.fill_for(&file).to_string();
+        let speed = self.s.speed_for(&file);
+        slot.fill = fill.clone();
+        slot.speed = speed;
+        let fading = slot.prev.is_some();
+        let Some(h) = desktop::create_layer(&host, &slot.mon, if fading { 0 } else { 255 }) else {
+            self.failed(i, "other");
             return;
+        };
+        let (w, hh) = (slot.mon.w, slot.mon.h);
+        let layer = match kind {
+            Kind::Image => picture::show_image(h, &file, &fill, w, hh).map(Layer::Image),
+            Kind::Gif => Gif::open(&file, &fill, w, hh).and_then(|mut g| {
+                let delay = g.step(h)?;
+                if !paused && !fading && g.frames() > 1 {
+                    unsafe { SetTimer(Some(self.hwnd), TIMER_GIF + i, delay, None) };
+                }
+                Ok(Layer::Gif(g))
+            }),
+            Kind::Video => Ok(Layer::Video(Video::start(
+                h,
+                Opts { path: file.clone(), fill, volume, muted: true, speed, looped, start, playing: !paused, w: w as u32, h: hh as u32 },
+            ))),
         };
         slot.hwnd = Some(h);
-        let (w, hh) = (slot.mon.w, slot.mon.h);
-        slot.layer = match kind {
-            Kind::Image => match picture::show_image(h, &file, &fill, w, hh) {
-                Ok(dib) => Layer::Image(dib),
-                Err(_) => Layer::Error,
-            },
-            Kind::Gif => match Gif::open(&file, &fill, w, hh) {
-                Ok(mut g) => match g.step(h) {
-                    Ok(delay) => {
-                        if !paused && g.frames() > 1 {
-                            unsafe { SetTimer(Some(self.hwnd), TIMER_GIF + i, delay, None) };
-                        }
-                        Layer::Gif(g)
-                    }
-                    Err(_) => Layer::Error,
-                },
-                Err(_) => Layer::Error,
-            },
-            Kind::Video => Layer::Video(Video::start(
-                h,
-                Opts { path: file, fill, volume, muted: true, speed, looped, start, playing: !paused, w: w as u32, h: hh as u32 },
-            )),
-        };
-        slot.changed_at = Instant::now();
+        match layer {
+            Ok(l) => {
+                slot.layer = l;
+                self.bad.remove(&file);
+            }
+            Err(e) => {
+                log(format!("{file}: {e}"));
+                self.failed(i, fail::reason(&file, e.code()));
+            }
+        }
+        if fading {
+            unsafe { SetTimer(Some(self.hwnd), TIMER_FADE, 15, None) };
+        }
+    }
+
+    /// Текущий файл не открылся. Окно убираем (под ним прежние обои или картинка Windows),
+    /// замену подберёт ближайший tick.
+    fn failed(&mut self, i: usize, why: &'static str) {
+        let slot = &mut self.slots[i];
+        close(slot.hwnd.take(), std::mem::replace(&mut slot.layer, Layer::Error));
+        slot.muted = None;
+        if let Some(f) = slot.file().map(str::to_string) {
+            self.bad.insert(f, why);
+        }
+    }
+
+    /// Вместо неоткрывшегося файла — следующий годный; если таких нет, остаётся картинка Windows.
+    fn replace_failed(&mut self, i: usize) {
+        let Some(file) = self.slots[i].file().map(str::to_string) else { return };
+        if !self.bad.contains_key(&file) {
+            self.load(i, 0.0, true); // ошибку забыли — пора попробовать снова
+        } else if self.bad[&file] == fail::MISSING {
+            self.bad.remove(&file);
+            self.missing.insert(file);
+            self.recheck = Recheck::new(Instant::now());
+            self.sync_files();
+        } else if !self.advance(i) && self.slots[i].prev.is_some() {
+            self.unload_slot(i);
+            self.slots[i].layer = Layer::Error;
+        }
     }
 
     fn gif_step(&mut self, i: usize) {
         let hwnd = self.hwnd;
         let Some(slot) = self.slots.get_mut(i) else { return };
-        let (Layer::Gif(g), Some(h)) = (&mut slot.layer, slot.hwnd) else { return };
+        // Пока новые обои не готовы, играют прежние.
+        let (layer, h) = match &mut slot.prev {
+            Some(p) if p.started.is_none() => (&mut p.layer, Some(p.hwnd)),
+            _ => (&mut slot.layer, slot.hwnd),
+        };
+        let (Layer::Gif(g), Some(h)) = (layer, h) else { return };
         let delay = g.step(h).unwrap_or(1000);
         if !slot.paused {
             unsafe { SetTimer(Some(hwnd), TIMER_GIF + i, delay, None) };
         }
     }
 
-    fn next(&mut self, i: usize) {
-        let len = self.slots[i].files.len();
-        if len < 2 {
-            return;
+    /// Следующие обои. false — показывать больше нечего.
+    fn advance(&mut self, i: usize) -> bool {
+        let r = self.rand(usize::MAX);
+        let slot = &self.slots[i];
+        let Some(n) = playlist::next(slot.idx, slot.files.len(), self.s.shuffle, |k| self.bad.contains_key(&slot.files[k]), |n| r % n) else {
+            return false;
+        };
+        self.slots[i].idx = n;
+        if matches!(self.slots[i].layer, Layer::Unloaded) {
+            self.slots[i].pos = 0.0; // обоев не видно — откроем, когда понадобятся
+        } else {
+            self.load(i, 0.0, true);
         }
-        let cur = self.slots[i].idx;
-        self.slots[i].idx = if self.s.shuffle { (cur + 1 + self.rand(len - 1)) % len } else { (cur + 1) % len };
-        self.load(i, 0.0);
+        true
+    }
+
+    fn next(&mut self, i: usize) {
+        if self.advance(i) {
+            self.slots[i].wanted = None; // пользователь или таймер ушли дальше
+        }
     }
 
     fn next_all(&mut self) {
+        // Нажали сами — пробуем и то, что раньше не открылось: файл могли починить.
+        self.bad.clear();
         for i in 0..self.slots.len() {
             self.next(i);
         }
@@ -266,57 +521,66 @@ impl Engine {
 
     fn apply_settings(&mut self, new: Settings) {
         let old = std::mem::replace(&mut self.s, new);
-        let mut reload_all = old.fill != self.s.fill || old.loop_video != self.s.loop_video;
-        reload_all |= self.slots.len() != monitors::list().len();
-        if reload_all {
-            // Заполнение и зацикливание меняются на ходу у видео — остальное проще перерисовать.
-            for i in 0..self.slots.len() {
-                let files = usable(self.s.files_for(&self.slots[i].mon.id, self.hour));
-                if files != self.slots[i].files {
-                    self.slots[i].idx = self.first_index(files.len());
-                    self.slots[i].files = files;
-                    self.load(i, 0.0);
-                    continue;
-                }
-                match &self.slots[i].layer {
-                    Layer::Video(v) => {
-                        v.send(Cmd::Fill(self.s.fill.clone()));
-                        v.send(Cmd::Loop(self.s.loop_video));
-                    }
-                    Layer::Image(_) | Layer::Gif(_) => self.load(i, 0.0),
-                    _ => {}
-                }
-            }
-        } else {
-            self.sync_files();
+        self.bind_keys();
+        if old.screens != self.s.screens {
+            self.bad.clear();
+            self.scan();
         }
-        for slot in &mut self.slots {
-            if let Layer::Video(v) = &slot.layer {
-                v.send(Cmd::Volume(self.s.volume as f64 / 100.0));
-                v.send(Cmd::Speed(self.s.speed));
-            }
+        self.sync_files();
+        for i in 0..self.slots.len() {
+            let slot = &mut self.slots[i];
             slot.muted = None;
+            let Some(file) = slot.file().map(str::to_string) else { continue };
+            let (fill, speed) = (self.s.fill_for(&file), self.s.speed_for(&file));
+            match &slot.layer {
+                // У видео всё меняется на ходу, картинки и GIF проще открыть заново.
+                Layer::Video(v) => {
+                    if slot.fill != fill {
+                        v.send(Cmd::Fill(fill.into()));
+                    }
+                    if slot.speed != speed {
+                        v.send(Cmd::Speed(speed));
+                    }
+                    v.send(Cmd::Loop(self.s.loop_video));
+                    v.send(Cmd::Volume(self.s.volume as f64 / 100.0));
+                    slot.fill = fill.into();
+                    slot.speed = speed;
+                }
+                Layer::Image(_) | Layer::Gif(_) if slot.fill != fill => self.load(i, 0.0, true),
+                _ => {}
+            }
         }
         self.tick();
     }
 
-    /// Список обоев поменялся (правка или смена дня и ночи): показываем новый,
-    /// но текущий файл, если он остался в списке, не перезапускаем.
+    /// Список обоев поменялся (правка, смена дня и ночи, файл пропал или вернулся): показываем
+    /// новый, но текущий файл, если он остался в списке, не перезапускаем.
     fn sync_files(&mut self) {
         for i in 0..self.slots.len() {
-            let files = usable(self.s.files_for(&self.slots[i].mon.id, self.hour));
-            if files != self.slots[i].files {
-                let cur = self.slots[i].file().map(str::to_string);
-                let keep = cur.as_ref().and_then(|c| files.iter().position(|f| f == c));
-                self.slots[i].files = files;
-                match keep {
-                    Some(k) => self.slots[i].idx = k,
-                    None => {
-                        self.slots[i].idx = self.first_index(self.slots[i].files.len());
-                        self.load(i, 0.0);
-                    }
-                }
+            let files = self.present(&self.s.files_for(&self.slots[i].mon.id, self.hour));
+            if files == self.slots[i].files {
+                continue;
             }
+            let cur = self.slots[i].file().map(str::to_string);
+            let pick = playlist::pick(&files, cur.as_deref(), self.slots[i].wanted.as_deref());
+            self.slots[i].files = files;
+            self.slots[i].idx = match pick {
+                Pick::Keep(k) => {
+                    self.slots[i].idx = k;
+                    continue;
+                }
+                Pick::Load(k) => {
+                    self.slots[i].wanted = None;
+                    k
+                }
+                Pick::First => {
+                    if let Some(c) = cur.filter(|c| self.missing.contains(c)) {
+                        self.slots[i].wanted = Some(c);
+                    }
+                    self.first_index(self.slots[i].files.len())
+                }
+            };
+            self.load(i, 0.0, true);
         }
     }
 
@@ -325,17 +589,22 @@ impl Engine {
         let hour = local_hour();
         if hour != self.hour {
             self.hour = hour;
+            self.bad.clear(); // раз в час пробуем снова то, что не открылось
             if self.s.day_night {
                 self.sync_files();
             }
         }
+        self.look_for_missing();
         let mons: Vec<Monitor> = self.slots.iter().map(|s| s.mon.clone()).collect();
         let env = policy::sample(&mons);
         let s = &self.s;
         let audio_slot = self.slots.iter().position(|sl| matches!(sl.layer, Layer::Video(_)));
         let unload_after = Duration::from_secs(s.unload_after as u64);
         let mut reload = Vec::new();
+        let mut unload = Vec::new();
         let mut advance = Vec::new();
+        let mut failed = Vec::new();
+        let mut instant = Vec::new();
         for (i, slot) in self.slots.iter_mut().enumerate() {
             let visible = env.visible.get(i).copied().unwrap_or(1.0);
             let covered = visible < 0.03;
@@ -358,6 +627,11 @@ impl Engine {
             slot.hidden_since = if pause && hidden { slot.hidden_since.or(Some(Instant::now())) } else { None };
             let long_hidden = slot.hidden_since.is_some_and(|t| t.elapsed() >= unload_after);
 
+            // Началась игра, стол закрыли, заблокировали — плавная смена больше не нужна.
+            if slot.prev.is_some() && (!fade::allowed(reason) || long_hidden) && !matches!(slot.layer, Layer::Error) {
+                instant.push(i);
+            }
+
             if pause != slot.paused {
                 slot.paused = pause;
                 match &slot.layer {
@@ -373,31 +647,15 @@ impl Engine {
                 }
             }
             match &slot.layer {
-                Layer::Video(_) | Layer::Gif(_) if long_hidden => {
-                    // Никто не видит — освобождаем память и декодер. Окно тоже убираем:
-                    // под ним обычные обои Windows, их и увидят первые доли секунды после возврата.
-                    if let Layer::Video(v) = &slot.layer {
-                        slot.pos = v.shared.position();
-                    }
-                    slot.layer = Layer::Unloaded;
-                    unsafe {
-                        let _ = KillTimer(Some(self.hwnd), TIMER_GIF + i);
-                    }
-                    if let Some(h) = slot.hwnd.take() {
-                        unsafe {
-                            let _ = DestroyWindow(h);
-                        }
-                    }
-                }
+                // Никто не видит — освобождаем память и декодер. Окно тоже убираем:
+                // под ним обычные обои Windows, их и увидят первые доли секунды после возврата.
+                Layer::Video(_) | Layer::Gif(_) if long_hidden => unload.push(i),
                 Layer::Unloaded if !hidden => reload.push((i, slot.pos)),
+                Layer::Error => failed.push((i, None)),
                 Layer::Video(v) => {
                     let sh = &v.shared;
-                    if sh.error.load(Ordering::SeqCst) || !sh.alive.load(Ordering::SeqCst) {
-                        if slot.files.len() > 1 {
-                            advance.push(i);
-                        } else {
-                            slot.layer = Layer::Error;
-                        }
+                    if !sh.alive.load(Ordering::SeqCst) {
+                        failed.push((i, Some(sh.hresult())));
                     } else if sh.ended.load(Ordering::SeqCst) && !s.loop_video && slot.files.len() > 1 {
                         advance.push(i);
                     } else {
@@ -416,8 +674,22 @@ impl Engine {
                 advance.push(i);
             }
         }
+        for i in instant {
+            self.end_fade(i);
+        }
+        for i in unload {
+            self.unload_slot(i);
+            self.slots[i].layer = Layer::Unloaded;
+        }
         for (i, pos) in reload {
-            self.load(i, pos);
+            self.load(i, pos, false);
+        }
+        for (i, hr) in failed {
+            if let Some(hr) = hr {
+                let why = self.slots[i].file().map_or("other", |f| fail::reason(f, hr));
+                self.failed(i, why);
+            }
+            self.replace_failed(i);
         }
         advance.dedup();
         for i in advance {
@@ -430,31 +702,39 @@ impl Engine {
         let st = Status {
             pid: std::process::id(),
             paused: self.user_paused,
+            errors: self.bad.iter().map(|(f, why)| (f.clone(), why.to_string())).chain(self.missing.iter().map(|f| (f.clone(), fail::MISSING.to_string()))).collect(),
+            keys_busy: self.keys_busy.clone(),
             screens: self
                 .slots
                 .iter()
                 .enumerate()
-                .map(|(i, sl)| ScreenStatus {
-                    id: sl.mon.id.clone(),
-                    file: sl.file().unwrap_or_default().to_string(),
-                    kind: match sl.kind() {
-                        Some(Kind::Image) => "image",
-                        Some(Kind::Gif) => "gif",
-                        Some(Kind::Video) => "video",
-                        None => "empty",
+                .map(|(i, sl)| {
+                    // Обои выбраны, но ни одного файла нет на диске.
+                    let lost = if sl.files.is_empty() { self.s.files_for(&sl.mon.id, self.hour).into_iter().next() } else { None };
+                    let file = lost.clone().or(sl.file().map(str::to_string)).unwrap_or_default();
+                    ScreenStatus {
+                        id: sl.mon.id.clone(),
+                        kind: match kind_of(&file) {
+                            Some(Kind::Image) => "image",
+                            Some(Kind::Gif) => "gif",
+                            Some(Kind::Video) => "video",
+                            None => "empty",
+                        }
+                        .into(),
+                        file,
+                        state: match &sl.layer {
+                            _ if lost.is_some() => "error",
+                            Layer::Empty => "empty",
+                            Layer::Image(_) => "static",
+                            Layer::Error => "error",
+                            Layer::Unloaded => "unloaded",
+                            Layer::Gif(_) | Layer::Video(_) if sl.paused => "paused",
+                            _ => "playing",
+                        }
+                        .into(),
+                        reason: sl.reason.into(),
+                        audio: audio_slot == Some(i) && sl.muted == Some(false),
                     }
-                    .into(),
-                    state: match &sl.layer {
-                        Layer::Empty => "empty",
-                        Layer::Image(_) => "static",
-                        Layer::Error => "error",
-                        Layer::Unloaded => "unloaded",
-                        Layer::Gif(_) | Layer::Video(_) if sl.paused => "paused",
-                        _ => "playing",
-                    }
-                    .into(),
-                    reason: sl.reason.into(),
-                    audio: audio_slot == Some(i) && sl.muted == Some(false),
                 })
                 .collect(),
         };
@@ -466,6 +746,7 @@ impl Engine {
     }
 
     fn shutdown(&mut self) {
+        self.release_keys();
         self.clear();
         if self.host.is_some_and(|h| h.legacy) {
             desktop::refresh_wallpaper();
@@ -541,6 +822,7 @@ fn menu(hwnd: HWND) {
 fn toggle_pause() {
     with(|e| {
         e.user_paused = !e.user_paused;
+        save_paused(e.user_paused);
         e.tick();
     });
 }
@@ -555,6 +837,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 TIMER_REBUILD => {
                     let _ = KillTimer(Some(h), TIMER_REBUILD);
                     with(|e| e.rebuild());
+                }
+                TIMER_FADE => {
+                    with(|e| e.fade_step());
+                }
+                TIMER_KEYS => {
+                    with(|e| e.bind_keys());
                 }
                 id if id >= TIMER_GIF => {
                     let _ = KillTimer(Some(h), id);
@@ -583,6 +871,32 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         MSG_NEXT => {
             with(|e| e.next_all());
             LRESULT(0)
+        }
+        MSG_KEYS_OFF => {
+            with(|e| e.release_keys());
+            // Обычно клавиши вернёт сохранение настроек; если окно закрыли — вернём сами.
+            SetTimer(Some(h), TIMER_KEYS, 20_000, None);
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            match wp.0 as i32 {
+                KEY_PAUSE => toggle_pause(),
+                KEY_NEXT => {
+                    with(|e| e.next_all());
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_FOUND => {
+            let files = *Box::from_raw(lp.0 as *mut Vec<String>);
+            with(|e| e.found(files));
+            LRESULT(0)
+        }
+        // Подключили диск или флешку: вдруг там пропавшие обои.
+        WM_DEVICECHANGE => {
+            with(|e| e.recheck = Recheck::new(Instant::now()));
+            LRESULT(1)
         }
         // Мониторы, разрешение, панель задач, выход из сна — всё пересобираем чуть погодя.
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
@@ -659,17 +973,25 @@ pub fn run() {
             s: Settings::load(),
             host: None,
             slots: Vec::new(),
-            user_paused: false,
+            user_paused: load_paused(),
             locked: false,
             rng: seed,
             last_status: String::new(),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             hour: local_hour(),
+            missing: BTreeSet::new(),
+            recheck: Recheck::new(Instant::now()),
+            checking: false,
+            bad: BTreeMap::new(),
+            keys_busy: Vec::new(),
         };
         ENGINE.with(|e| *e.borrow_mut() = Some(engine));
         tray(hwnd, NIM_ADD);
         let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
-        with(|e| e.rebuild());
+        with(|e| {
+            e.bind_keys();
+            e.rebuild();
+        });
         SetTimer(Some(hwnd), TIMER_TICK, 1000, None);
 
         let mut msg = MSG::default();

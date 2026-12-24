@@ -5,14 +5,14 @@
 use crate::settings::place;
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
         mpsc::{channel, Receiver, Sender, TryRecvError},
         Arc,
     },
     thread::JoinHandle,
 };
 use windows::{
-    core::{implement, Interface, Result, BSTR},
+    core::{implement, Error, Interface, Result, BSTR, HRESULT},
     Win32::{
         Foundation::{HMODULE, HWND, RECT, S_OK},
         Graphics::{
@@ -43,12 +43,19 @@ pub struct Shared {
     pub error: AtomicBool,
     pub loaded: AtomicBool,
     pub alive: AtomicBool,
+    /// Первый кадр уже в окне — можно начинать плавную смену.
+    pub shown: AtomicBool,
+    /// Код ошибки, если проигрыватель закрылся из-за неё.
+    hr: AtomicI32,
     pos: AtomicU64,
 }
 
 impl Shared {
     pub fn position(&self) -> f64 {
         f64::from_bits(self.pos.load(Ordering::Relaxed))
+    }
+    pub fn hresult(&self) -> HRESULT {
+        HRESULT(self.hr.load(Ordering::SeqCst))
     }
 }
 
@@ -89,6 +96,7 @@ impl Video {
                 let path = o.path.clone();
                 if let Err(e) = run(HWND(raw as _), o, rx, &sh) {
                     crate::settings::log(format!("видео {path}: {e}"));
+                    sh.hr.store(e.code().0, Ordering::SeqCst);
                     sh.error.store(true, Ordering::SeqCst);
                 }
                 sh.alive.store(false, Ordering::SeqCst);
@@ -257,10 +265,13 @@ fn play(engine: &IMFMediaEngine, dev: &ID3D11Device, hwnd: HWND, o: Opts, rx: Re
                 }
             }
             if sh.error.load(Ordering::SeqCst) {
-                if let Ok(err) = engine.GetError() {
-                    crate::settings::log(format!("Media Foundation: код {}, {:?}", err.GetErrorCode(), err.GetExtendedErrorCode().err().map(|e| e.message()).unwrap_or_default()));
-                }
-                return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL));
+                let ext = engine.GetError().ok().and_then(|err| {
+                    let ext = err.GetExtendedErrorCode().err();
+                    crate::settings::log(format!("Media Foundation: код {}, {:?}", err.GetErrorCode(), ext.as_ref().map(|e| e.message()).unwrap_or_default()));
+                    // Без подробностей «источник не поддерживается» — это незнакомый или битый файл.
+                    ext.or_else(|| (err.GetErrorCode() == MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED.0 as u16).then(|| Error::from_hresult(MF_E_UNSUPPORTED_BYTESTREAM_TYPE)))
+                });
+                return Err(ext.unwrap_or_else(|| Error::from_hresult(windows::Win32::Foundation::E_FAIL)));
             }
             // Перемотку и запуск — когда файл открылся.
             if !started && sh.loaded.load(Ordering::SeqCst) {
@@ -285,6 +296,7 @@ fn play(engine: &IMFMediaEngine, dev: &ID3D11Device, hwnd: HWND, o: Opts, rx: Re
                 if engine.TransferVideoFrame(&back, Some(&src), &dst, Some(&black)).is_ok() {
                     swap.Present(1, DXGI_PRESENT(0)).ok()?;
                     have_frame = true;
+                    sh.shown.store(true, Ordering::SeqCst);
                 }
                 redraw = false;
                 frames += 1;
