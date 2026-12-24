@@ -8,7 +8,11 @@
 
 - **Картинки, GIF и видео со звуком** как обои — под значками рабочего стола.
 - **Настройки видео:** громкость и выключение звука, звук только когда рабочий стол на виду, заполнение (заполнить / вписать / растянуть / по центру), скорость 0.25–2×, повтор.
-- **Плейлист:** несколько файлов, смена по таймеру, вперемешку.
+- **Плейлист:** несколько файлов, порядок перетаскиванием, смена по таймеру, вперемешку.
+- **Плавная смена:** новые обои проявляются поверх старых — картинки, GIF и видео в любом сочетании. Отключается.
+- **Свои настройки у каждых обоев:** заполнение и скорость видео.
+- **Горячие клавиши** «пауза» и «следующие» (по умолчанию не заданы).
+- **Обои с внешнего диска** возвращаются сами, когда диск подключится.
 - **Обои день и ночь:** днём одни обои, ночью другие, время смены выбираете сами.
 - **Отдельные обои на каждый монитор** или одни на все.
 - **Пауза** во время игры и в окнах на весь экран (в том числе без рамок), от батареи и когда рабочий стол закрыт окнами. Если обоев не видно дольше 10 секунд (настраивается), видео выгружается вместе с декодером и потом продолжается с того же места.
@@ -21,7 +25,8 @@
 Обои рисует отдельный маленький процесс без браузера внутри:
 
 - **Видео** — Media Foundation (Media Engine) с аппаратным декодированием DXVA прямо в текстуру Direct3D 11. Масштабирование тоже на видеокарте.
-- **Картинка** — готовый кадр отдаётся Windows (`UpdateLayeredWindow`), и программа тут же освобождает свою копию.
+- **Картинка** — один готовый кадр в памяти (ширина × высота × 4 байта: около 8 МБ для Full HD, 32 МБ для 4K), из него окно перерисовывает себя. Процессор не занят.
+- **Плавная смена** — окно новых обоев из прозрачного становится непрозрачным, смешивает их видеокарта (DWM). Старое видео на это время замирает: два видео сразу не декодируются. Память на время перехода (меньше секунды) нужна на оба файла. В игре, от батареи и под окнами обои меняются сразу.
 - **GIF** — собираем кадры на маленьком холсте и растягиваем средствами GDI, не чаще 30 кадров в секунду.
 - **Окно настроек** (Tauri + WebView2) — отдельный процесс. Закрыли окно — WebView выгружается целиком, обои остаются.
 
@@ -32,7 +37,7 @@ Windows 11 25H2, монитор 1920×1080, Intel Core i5-10400 (12 логиче
 | Что на экране | Память | CPU |
 | --- | --- | --- |
 | Обои выключены (только значок в трее) | 1.5 МБ | 0% |
-| Картинка 1920×1200 | 1.6 МБ | 0% |
+| Картинка 1920×1200 | 1.6 МБ (с 0.1.1 — около 10 МБ) | 0% |
 | GIF 662×375, 50 кадров/с, растянут на экран | 10.9 МБ | 1.3% |
 | Видео 1080p H.264 со звуком | 87 МБ | 0.7% (декодирует видеокарта) |
 | То же видео, пока открыта игра (выгружено) | 6.4 МБ | 0% |
@@ -56,12 +61,12 @@ npm ci
 
 ### Устройство
 
-- `src-tauri/src/engine/` — движок обоев (`--engine`): окна под значками (`desktop.rs`), видео (`video.rs`), картинки и GIF (`picture.rs`), правила паузы (`policy.rs`), трей и плейлисты (`mod.rs`).
+- `src-tauri/src/engine/` — движок обоев (`--engine`): окна под значками (`desktop.rs`), видео (`video.rs`), картинки и GIF (`picture.rs`), правила паузы (`policy.rs`), плавная смена (`fade.rs`), трей и плейлисты (`mod.rs`, `playlist.rs`).
 - `src-tauri/src/lib.rs`, `shell.rs` — окно настроек: выбор файлов, миниатюры, автозапуск, связь с движком.
 - `ui/` — интерфейс настроек (HTML/CSS/JS без сборщика).
 - `installer/` — свой установщик в стиле линейки Proryv.
 
-Настройки лежат в `%LOCALAPPDATA%\ProryvWallpaper\settings.json`, журнал ошибок движка — `engine.log` рядом.
+Настройки лежат в `%LOCALAPPDATA%\ProryvWallpaper\settings.json` (прошлая исправная копия — `settings.json.bak`), журнал ошибок движка — `engine.log` рядом.
 
 ---
 
@@ -73,7 +78,11 @@ Live wallpaper for Windows that doesn't slow your PC down. Pictures, GIFs and vi
 
 - **Pictures, GIFs and video with sound** as wallpaper, under the desktop icons.
 - **Video settings:** volume and mute, sound only while the desktop is visible, fill (fill / fit / stretch / center), speed 0.25–2×, loop.
-- **Playlist:** several files, change on a timer, shuffle.
+- **Playlist:** several files, drag to reorder, change on a timer, shuffle.
+- **Smooth change:** new wallpaper fades in over the old one — pictures, GIFs and video in any mix. Can be turned off.
+- **Per-wallpaper settings:** fill and video speed.
+- **Hotkeys** for pause and next (not set by default).
+- **Wallpaper on an external drive** comes back by itself once the drive is connected.
 - **Day and night:** one wallpaper by day, another by night, at the hours you choose.
 - **Separate wallpaper per monitor** or one for all.
 - **Pause** during games and full-screen windows (borderless too), on battery and when windows cover the desktop. If the wallpaper is hidden for more than 10 seconds (configurable), the video is unloaded together with its decoder and later resumes from the same spot.
@@ -86,7 +95,8 @@ Live wallpaper for Windows that doesn't slow your PC down. Pictures, GIFs and vi
 The wallpaper is drawn by a separate small process with no browser inside:
 
 - **Video** — Media Foundation (Media Engine) with DXVA hardware decoding straight into a Direct3D 11 texture; scaling happens on the GPU too.
-- **Pictures** — the finished frame is handed to Windows (`UpdateLayeredWindow`) and our copy is freed right away.
+- **Pictures** — one finished frame in memory (width × height × 4 bytes: about 8 MB for Full HD, 32 MB for 4K) that the window redraws itself from. No CPU use.
+- **Smooth change** — the new wallpaper's window goes from transparent to opaque, blended by the GPU (DWM). The old video freezes meanwhile, so two videos are never decoded at once. Memory for both files is needed during the change (under a second). In a game, on battery and under windows the wallpaper changes at once.
 - **GIF** — frames are composed on a small canvas and stretched with GDI, at most 30 frames per second.
 - **Settings window** (Tauri + WebView2) is a separate process. Close it and the WebView is gone; the wallpaper keeps running.
 
@@ -97,7 +107,7 @@ Windows 11 25H2, 1920×1080 monitor, Intel Core i5-10400 (12 logical cores), GeF
 | On screen | Memory | CPU |
 | --- | --- | --- |
 | Wallpaper off (tray icon only) | 1.5 MB | 0% |
-| 1920×1200 picture | 1.6 MB | 0% |
+| 1920×1200 picture | 1.6 MB (about 10 MB since 0.1.1) | 0% |
 | 662×375 GIF, 50 fps, stretched to the screen | 10.9 MB | 1.3% |
 | 1080p H.264 video with sound | 87 MB | 0.7% (decoded by the GPU) |
 | Same video while a game is open (unloaded) | 6.4 MB | 0% |
