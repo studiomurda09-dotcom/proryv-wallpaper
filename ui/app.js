@@ -9,6 +9,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
 const ICON = {
   x: '<svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   plus: '<svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  tune: '<svg class="i" viewBox="0 0 24 24"><path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="16" cy="8" r="2.6"/><circle cx="8" cy="16" r="2.6"/></svg>',
   image: '<svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 16l5-5 4 4 3-3 6 6"/></svg>',
   video: '<svg class="i" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3"/></svg>',
 };
@@ -76,7 +77,7 @@ const TIPS = [
   "Во время игры обои стоят на паузе и не занимают память.",
   "Окно настроек можно закрыть — обои продолжат работать из трея.",
   "Видео декодирует видеокарта, процессор почти не нагружается.",
-  "Картинка в обоях занимает почти 0 МБ: её хранит сама Windows.",
+  "Картинка в обоях не занимает процессор, а памяти ей нужно около 8 МБ на экран Full HD.",
   "Бесплатно навсегда: без рекламы, телеметрии и платных версий. Открытый код.",
 ];
 let tipIdx = 0;
@@ -106,6 +107,8 @@ let part = "day"; // какой список правим в режиме «де
 function screenId() {
   return settings.same_on_all ? "all" : current;
 }
+/* Что движок показывает на экране сейчас: та же логика, что в settings.rs, files_for. */
+const activeFiles = (s) => (settings.day_night && isNight(new Date().getHours()) && (s.night_files || []).length ? s.night_files : s.files);
 const listKey = () => (settings.day_night && part === "night" ? "night_files" : "files");
 function filesOf(id) {
   const s = settings.screens.find((x) => x.id === id);
@@ -115,6 +118,8 @@ function setFiles(id, files) {
   let s = settings.screens.find((x) => x.id === id);
   if (!s) settings.screens.push((s = { id, files: [], night_files: [] }));
   s[listKey()] = files;
+  const used = new Set(settings.screens.flatMap((x) => [...x.files, ...(x.night_files || [])]));
+  for (const f of Object.keys(settings.file_opts)) if (!used.has(f)) delete settings.file_opts[f];
   saveSoon(0);
   renderWalls();
 }
@@ -174,21 +179,52 @@ function statusFor(id) {
   return id === "all" ? st.screens[0] : st.screens.find((s) => s.id === id);
 }
 
+/* Почему файл не открылся: коды приходят из engine/fail.rs. */
+const WHY = {
+  missing: ["файл не найден. Если он на внешнем диске, обои вернутся сами, когда диск появится", "file not found. If it's on an external drive, the wallpaper comes back once the drive is connected"],
+  denied: ["Windows не разрешает открыть этот файл", "Windows doesn't allow opening this file"],
+  busy: ["файл занят другой программой", "the file is in use by another program"],
+  codec: ["в Windows нет кодека для такого файла", "Windows has no codec for this file"],
+  heif: ["в Windows нет кодека для HEIC и AVIF. Он бесплатно ставится из Microsoft Store: «Расширения для изображений HEIF»", "Windows has no codec for HEIC and AVIF. It's free in the Microsoft Store: “HEIF Image Extensions”"],
+  broken: ["файл повреждён или его формат Windows не знает", "the file is damaged or its format is unknown to Windows"],
+  memory: ["не хватило памяти", "not enough memory"],
+  gpu: ["не ответила видеокарта. Обновите её драйвер или перезапустите обои", "the graphics card didn't respond. Update its driver or restart the wallpaper"],
+  other: ["Windows не смогла открыть файл", "Windows couldn't open the file"],
+};
+function whyText(f) {
+  const code = info.status && info.status.errors && info.status.errors[f];
+  if (!code) return "";
+  return L(...(WHY[code === "codec" && /\.(heic|avif)$/i.test(f) ? "heif" : code] || WHY.other));
+}
+const cap = (s) => s && s[0].toUpperCase() + s.slice(1);
+
+/** Что сейчас на экране и что не открылось. */
+function paintTiles() {
+  const now = statusFor(screenId());
+  document.querySelectorAll("#playlist .tile[data-f]").forEach((t) => {
+    t.classList.toggle("now", !!now && now.state !== "error" && now.file === t.dataset.f);
+    const why = cap(whyText(t.dataset.f)), el = t.querySelector(".why");
+    if (el.textContent !== why) el.textContent = why;
+  });
+}
+
 function renderWalls() {
+  if (drag && drag.on) return; // перерисуем, когда карточку отпустят
   renderMonitors();
   renderDayNight();
   const id = screenId();
   const files = filesOf(id);
   const idx = monitors.findIndex((m) => m.id === id);
   $("#plTitle").textContent = settings.same_on_all || monitors.length < 2 ? L("Ваши обои", "Your wallpapers") : L(`Обои монитора ${idx + 1}`, `Monitor ${idx + 1} wallpapers`);
-  const now = statusFor(id);
   $("#playlist").innerHTML = files.map((f, i) => {
     const k = kindOf(f);
     const t = thumbs.get(f);
     const label = { image: L("фото", "image"), gif: "GIF", video: L("видео", "video") }[k] || "?";
-    return `<div class="tile ${now && now.file === f ? "now" : ""}" data-i="${i}" title="${esc(f)}">
+    return `<div class="tile" data-i="${i}" data-f="${esc(f)}" title="${esc(f)}">
       <div class="th" style="${t ? `background-image:url('${t}')` : ""}">${t ? "" : k === "video" ? ICON.video : ICON.image}</div>
       <div class="meta" data-raw><span>${esc(baseName(f))}</span><b class="badge">${label}</b></div>
+      <small class="why" data-raw></small>
+      <button class="gear ${settings.file_opts[f] ? "on" : ""}" data-opt="${i}" title="Свои настройки">${ICON.tune}</button>
       <button class="x" data-del="${i}" title="Убрать">${ICON.x}</button></div>`;
   }).join("") + `<button class="tile add" id="tileAdd"><span>${ICON.plus}${L("Добавить", "Add")}</span></button>`;
   $("#tileAdd").onclick = addFiles;
@@ -198,8 +234,79 @@ function renderWalls() {
     list.splice(Number(b.dataset.del), 1);
     setFiles(id, list);
   }));
+  $("#playlist").querySelectorAll("[data-opt]").forEach((b) => (b.onclick = () => openOpts(filesOf(id)[Number(b.dataset.opt)])));
+  paintTiles();
   files.forEach(loadThumb);
 }
+
+/* ---------- Порядок обоев: карточку тянут мышью ----------
+   Не HTML5 drag-and-drop: в окне Tauri его забирает перетаскивание файлов. */
+let drag = null; // { tile, x, y, on }
+$("#playlist").addEventListener("pointerdown", (e) => {
+  const tile = e.target.closest(".tile[data-i]");
+  if (e.button || !tile || e.target.closest("button")) return;
+  drag = { tile, x: e.clientX, y: e.clientY, on: false };
+});
+window.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  if (!drag.on) {
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
+    drag.on = true;
+    drag.tile.classList.add("drag");
+    $("#playlist").classList.add("dragging");
+    $("#playlist").setPointerCapture(e.pointerId); // чтобы отпустить можно было и за окном
+  }
+  const box = $(".content"), r = box.getBoundingClientRect();
+  if (e.clientY < r.top + 40) box.scrollTop -= 12;
+  else if (e.clientY > r.bottom - 40) box.scrollTop += 12;
+  const over = document.elementFromPoint(e.clientX, e.clientY)?.closest("#playlist .tile[data-i]");
+  if (!over || over === drag.tile) return;
+  const tiles = [...$("#playlist").children];
+  if (tiles.indexOf(over) > tiles.indexOf(drag.tile)) over.after(drag.tile);
+  else over.before(drag.tile);
+});
+function endDrag(save) {
+  const was = drag;
+  drag = null;
+  if (!was || !was.on) return;
+  $("#playlist").classList.remove("dragging");
+  const files = filesOf(screenId());
+  const order = [...document.querySelectorAll("#playlist .tile[data-i]")].map((t) => files[Number(t.dataset.i)]);
+  if (save && order.some((f, i) => f !== files[i])) setFiles(screenId(), order);
+  else renderWalls();
+}
+window.addEventListener("pointerup", () => endDrag(true));
+window.addEventListener("pointercancel", () => endDrag(false));
+window.addEventListener("keydown", (e) => e.key === "Escape" && endDrag(false));
+
+/* ---------- Свои настройки одних обоев ---------- */
+function openOpts(f) {
+  const own = settings.file_opts[f] || {};
+  const fillSelect = (sel, key) => {
+    const all = [...$(`[data-setting="${key}"]`).options];
+    const common = all.find((o) => o.value === String(settings[key]));
+    sel.innerHTML = `<option value="">${esc(L("Как у всех", "Same as all"))}${common ? ": " + esc(common.textContent) : ""}</option>` + all.map((o) => `<option value="${o.value}">${esc(o.textContent)}</option>`).join("");
+    sel.value = own[key] ?? "";
+  };
+  fillSelect($("#optFill"), "fill");
+  fillSelect($("#optSpeed"), "speed");
+  $("#optSpeedRow").classList.toggle("hidden", kindOf(f) !== "video");
+  $("#optName").textContent = baseName(f);
+  $("#optModal").classList.remove("hidden");
+  const save = () => {
+    const o = {};
+    if ($("#optFill").value) o.fill = $("#optFill").value;
+    if ($("#optSpeed").value) o.speed = Number($("#optSpeed").value);
+    if (Object.keys(o).length) settings.file_opts[f] = o;
+    else delete settings.file_opts[f];
+    saveSoon(0);
+    renderWalls();
+  };
+  $("#optFill").onchange = $("#optSpeed").onchange = save;
+}
+const closeOpts = () => $("#optModal").classList.add("hidden");
+$("#optOk").onclick = closeOpts;
+$("#optModal").onclick = (e) => e.target === $("#optModal") && closeOpts();
 
 async function loadThumb(f) {
   if (thumbs.has(f)) return;
@@ -271,27 +378,24 @@ function renderInfo() {
     const state = scr.state === "playing" ? L("играет", "playing")
       : scr.state === "static" ? L("стоит", "on screen")
       : scr.state === "unloaded" ? L("выгружено из памяти", "unloaded from memory")
-      : scr.state === "error" ? L("не открылось", "failed to open")
+      : scr.state === "error" ? [L("не открылось", "failed to open"), whyText(scr.file)].filter(Boolean).join(": ")
       : L(...(REASON[scr.reason] || REASON.user));
     label = L("ПАМЯТЬ ОБОЕВ", "WALLPAPER MEMORY");
-    sub = `${what[0].toUpperCase() + what.slice(1)} · ${state}${scr.audio ? L(" · со звуком", " · with sound") : ""}`;
+    sub = `${cap(what)} · ${state}${scr.audio ? L(" · со звуком", " · with sound") : ""}`;
   }
   $("#stLabel").textContent = label;
   $("#bigNum").textContent = info.running ? fmtMB(info.memory) : "0";
   $("#stSub").textContent = sub;
   $("#btnPause").textContent = !info.running ? L("Включить", "Turn on") : st && st.paused ? L("Продолжить", "Resume") : L("Пауза", "Pause");
-  $("#btnNext").classList.toggle("hidden", !info.running || !settings.screens.some((s) => s.files.length > 1));
+  $("#btnNext").classList.toggle("hidden", !info.running || !settings.screens.some((s) => (settings.same_on_all ? s.id === "all" : monitors.some((m) => m.id === s.id)) && activeFiles(s).length > 1));
   const cpu = info.running ? info.cpu : 0;
   $("#cpuNum").textContent = cpu.toLocaleString(LOC, { maximumFractionDigits: 1, minimumFractionDigits: cpu < 10 ? 1 : 0 });
   $("#cpuBar").style.width = Math.min(100, cpu * 10) + "%";
   $("#memSub").textContent = info.running
     ? L(`Обои сейчас занимают ${fmtMB(info.memory)} МБ памяти. Само окно настроек в это число не входит и после закрытия память не держит.`, `The wallpaper uses ${fmtMB(info.memory)} MB of memory right now. This settings window isn't counted and frees its memory once closed.`)
     : L("Обои выключены — ни памяти, ни процессора они не занимают.", "Wallpaper is off — no memory or CPU used.");
-  document.querySelectorAll("#playlist .tile[data-i]").forEach((t) => {
-    const f = filesOf(screenId())[Number(t.dataset.i)];
-    const now = statusFor(screenId());
-    t.classList.toggle("now", !!now && now.file === f);
-  });
+  paintTiles();
+  paintKeys();
 }
 
 async function poll() {
@@ -301,6 +405,79 @@ async function poll() {
   if (settings) renderDayNight(); // окно могло быть открыто, пока наступила ночь
 }
 setInterval(poll, 1500);
+
+/* ---------- Горячие клавиши (как в Soundpad) ---------- */
+const MODS = ["Control", "Alt", "Shift", "Meta", "AltGraph", "OS"];
+// Тот же список, что в engine/keys.rs.
+const KEYS = /^(Key[A-Z]|Digit\d|F([1-9]|1\d|2[0-4])|Numpad(\d|Multiply|Add|Subtract|Decimal|Divide)|Pause|Space|PageUp|PageDown|End|Home|Insert|Arrow(Left|Up|Right|Down)|ScrollLock)$/;
+// Без Ctrl и Alt можно только клавиши, которыми не печатают.
+const SOLO = /^(F\d{1,2}|Pause|ScrollLock)$/;
+const HOTKEYS = [
+  { btn: "#keyPause", hint: "#keyPauseHint", key: "hotkey_pause", id: "pause", name: () => L("Пауза и продолжение", "Pause and resume"), text: () => L("Работает и когда это окно закрыто.", "Works with this window closed too.") },
+  { btn: "#keyNext", hint: "#keyNextHint", key: "hotkey_next", id: "next", name: () => L("Следующие обои", "Next wallpaper"), text: () => L("Включает следующие обои из списка на всех мониторах.", "Switches to the next wallpaper from the list on every monitor.") },
+];
+const keyLabel = (k) => k.split("+").map((p) => p.replace(/^(Key|Digit|Arrow)/, "").replace(/^Numpad/, "Num ")).join(" + ");
+let recording = false;
+
+/** Ждёт нажатия. Возвращает сочетание, "" — убрать, null — отмена. */
+async function recordKey(btn) {
+  recording = true;
+  btn.classList.add("rec");
+  btn.textContent = L("Нажмите сочетание…", "Press keys…");
+  // Иначе уже занятое нами сочетание сработает вместо того, чтобы записаться.
+  await invoke("engine_cmd", { cmd: "keys_off" }).catch(() => {});
+  return new Promise((resolve) => {
+    const finish = (v) => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", cancel);
+      document.removeEventListener("mousedown", cancel, true);
+      btn.classList.remove("rec");
+      recording = false;
+      resolve(v);
+    };
+    const cancel = () => finish(null);
+    const onKey = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (MODS.includes(e.key)) return;
+      const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift"].filter(Boolean);
+      if (!mods.length && e.code === "Escape") return finish(null);
+      if (!mods.length && (e.code === "Backspace" || e.code === "Delete")) return finish("");
+      if (!KEYS.test(e.code)) return void (btn.textContent = L("Эта клавиша не подойдёт", "This key won't work"));
+      if (!e.ctrlKey && !e.altKey && !SOLO.test(e.code)) return void (btn.textContent = L("Добавьте Ctrl или Alt", "Add Ctrl or Alt"));
+      finish([...mods, e.code].join("+"));
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("blur", cancel);
+    document.addEventListener("mousedown", cancel, true);
+  });
+}
+
+function paintKeys() {
+  if (recording) return;
+  const busy = (info.status && info.status.keys_busy) || [];
+  for (const h of HOTKEYS) {
+    const k = settings[h.key], bad = !!k && busy.includes(h.id);
+    $(h.btn).textContent = k ? keyLabel(k) : L("Задать клавишу", "Set hotkey");
+    $(h.btn).title = L("Нажмите, чтобы задать. Backspace — убрать.", "Click to set. Backspace clears.");
+    $(h.btn).classList.toggle("set", !!k);
+    $(h.btn).classList.toggle("bad", bad);
+    $(h.hint).textContent = bad ? L("Это сочетание уже занято другой программой — выберите другое.", "This combination is taken by another program — pick another.") : h.text();
+    $(h.hint).classList.toggle("warn-text", bad);
+  }
+}
+for (const h of HOTKEYS) {
+  $(h.btn).onclick = async () => {
+    if (recording) return;
+    const k = await recordKey($(h.btn));
+    const other = k && HOTKEYS.find((o) => o !== h && settings[o.key] === k);
+    if (other) toast(L(`Это сочетание уже стоит на «${other.name()}»`, `This combination is already used for “${other.name()}”`));
+    else if (k !== null) settings[h.key] = k;
+    // Сохранение заодно возвращает движку клавиши, которые он отпустил на время записи.
+    if (info.running || (k !== null && !other)) saveSoon(0);
+    paintKeys();
+  };
+}
 
 /* ---------- Настройки и внешний вид (как в Proryv) ---------- */
 const ACCENTS = ["#ff8a5c", "#ffffff", "#7cc4e4", "#9fb4a3", "#a78bfa", "#f472b6", "#facc15", "#4ade80", "#60a5fa"];
@@ -339,6 +516,7 @@ function syncControls() {
     else el.value = v;
   });
   applyLook();
+  paintKeys();
 }
 
 /** Язык применяется перезагрузкой окна — проще и без остатков старого текста. */
@@ -385,7 +563,7 @@ $("#quitEngine").onclick = async () => {
 $("#resetAll").onclick = async () => {
   if (!(await ask("Сбросить настройки?", "Тема, цвет, звук и экономия вернутся к стандартным. Список обоев останется.", "Сбросить", true))) return;
   const d = await invoke("default_settings");
-  settings = { ...d, screens: settings.screens, same_on_all: settings.same_on_all, language: settings.language, check_updates: settings.check_updates };
+  settings = { ...d, screens: settings.screens, file_opts: settings.file_opts, same_on_all: settings.same_on_all, language: settings.language, check_updates: settings.check_updates };
   syncControls();
   saveSoon(0);
   toast("Настройки сброшены");
@@ -455,14 +633,14 @@ window.addEventListener("resize", () => settings && renderMonitors());
 
 /* ---------- Заглушка для просмотра в обычном браузере ---------- */
 function mockInvoke(cmd, args) {
-  const DEF = { same_on_all: false, screens: [{ id: "A", files: ["C:\\Обои\\Ночной город.mp4", "C:\\Обои\\горы.jpg", "C:\\Обои\\пиксели.gif"] }], fill: "cover", volume: 40, muted: true, audio_desktop_only: true, speed: 1, loop_video: true, change_minutes: 0, shuffle: false, day_night: false, day_from: 7, night_from: 21, pause_fullscreen: true, pause_battery: true, pause_covered: true, unload_after: 10, autostart: true, check_updates: "off", language: savedLang, theme: "dark", accent: "#ff8a5c", backdrop: "none", animations: true };
+  const DEF = { same_on_all: false, screens: [{ id: "A", files: ["C:\\Обои\\Ночной город.mp4", "C:\\Обои\\горы.jpg", "C:\\Обои\\пиксели.gif", "E:\\Обои\\море.mp4"] }], file_opts: { "C:\\Обои\\горы.jpg": { fill: "contain" } }, fade: true, fill: "cover", volume: 40, muted: true, audio_desktop_only: true, speed: 1, loop_video: true, change_minutes: 0, shuffle: false, day_night: false, day_from: 7, night_from: 21, pause_fullscreen: true, pause_battery: true, pause_covered: true, unload_after: 10, autostart: true, hotkey_pause: "Ctrl+Alt+KeyP", hotkey_next: "", check_updates: "off", language: savedLang, theme: "dark", accent: "#ff8a5c", backdrop: "none", animations: true };
   mockInvoke.s ||= structuredClone(DEF);
   switch (cmd) {
     case "get_settings": return Promise.resolve(structuredClone(mockInvoke.s));
     case "default_settings": return Promise.resolve(structuredClone(DEF));
     case "save_settings": mockInvoke.s = args.settings; return Promise.resolve();
     case "monitors": return Promise.resolve([{ id: "A", name: "", x: 0, y: 0, w: 2560, h: 1440, primary: true }, { id: "B", name: "", x: 2560, y: 200, w: 1920, h: 1080, primary: false }]);
-    case "engine_info": return Promise.resolve({ running: true, memory: 61.4 * 1048576, private: 9e7, cpu: 0.6, status: { pid: 1, paused: false, screens: [{ id: "A", file: "C:\\Обои\\Ночной город.mp4", kind: "video", state: "playing", reason: "", audio: true }, { id: "B", file: "", kind: "empty", state: "empty", reason: "", audio: false }] } });
+    case "engine_info": return Promise.resolve({ running: true, memory: 61.4 * 1048576, private: 9e7, cpu: 0.6, status: { pid: 1, paused: false, errors: { "E:\\Обои\\море.mp4": "missing" }, keys_busy: [], screens: [{ id: "A", file: "C:\\Обои\\Ночной город.mp4", kind: "video", state: "playing", reason: "", audio: true }, { id: "B", file: "", kind: "empty", state: "empty", reason: "", audio: false }] } });
     case "pick_files": return Promise.resolve(["C:\\Обои\\закат.webp"]);
     case "thumbnail": return Promise.resolve(null);
     case "update_check": return Promise.resolve(null);

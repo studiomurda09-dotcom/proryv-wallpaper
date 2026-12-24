@@ -10,7 +10,7 @@
   <div class="titlebar" data-tauri-drag-region>
     <div class="tb-left" data-tauri-drag-region>
       <span class="brand" data-tauri-drag-region><img src="logo.png" alt="" data-tauri-drag-region>Proryv Wallpaper</span>
-      <span class="ver" id="ver" data-tauri-drag-region>v0.2.0</span>
+      <span class="ver" id="ver" data-tauri-drag-region>v0.3.0</span>
     </div>
     <div class="tb-right">
       <button class="win-btn" id="btnMin" title="Свернуть"><svg class="i" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
@@ -65,7 +65,7 @@
           <small class="mono" id="dnNow"></small>
         </div>
         <div class="grid" id="playlist"></div>
-        <p class="hint">Можно перетащить файлы прямо в окно. Картинки: JPG, PNG, WebP, BMP. Анимации: GIF. Видео: MP4, WebM, MKV, MOV, AVI, WMV.</p>
+        <p class="hint">Порядок меняется перетаскиванием карточек. Можно перетащить файлы прямо в окно. Картинки: JPG, PNG, WebP, BMP. Анимации: GIF. Видео: MP4, WebM, MKV, MOV, AVI, WMV.</p>
       </section>
 
       <!-- Видео и звук -->
@@ -74,7 +74,7 @@
         <p class="sub">Видео декодирует видеокарта, а не процессор. Всё применяется сразу — кнопки «Сохранить» нет.</p>
         <h2>Изображение</h2>
         <div class="list">
-          <div class="row-item"><div class="ri-text"><div>Заполнение</div><small>Как вписать картинку или видео в экран.</small></div>
+          <div class="row-item"><div class="ri-text"><div>Заполнение</div><small>Как вписать картинку или видео в экран. Для отдельных обоев можно задать своё — кнопкой на карточке.</small></div>
             <select data-setting="fill"><option value="cover">Заполнить (обрезать края)</option><option value="contain">Вписать целиком</option><option value="stretch">Растянуть</option><option value="center">По центру, без масштаба</option></select></div>
           <div class="row-item"><div class="ri-text"><div>Скорость видео</div></div>
             <select data-setting="speed" data-num><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1">1× — обычная</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></div>
@@ -94,6 +94,8 @@
         <div class="list">
           <div class="row-item"><div class="ri-text"><div>Менять обои</div><small>Если в списке несколько файлов.</small></div>
             <select data-setting="change_minutes" data-num><option value="0">Не менять</option><option value="1">Каждую минуту</option><option value="5">Каждые 5 минут</option><option value="15">Каждые 15 минут</option><option value="30">Каждые 30 минут</option><option value="60">Каждый час</option><option value="180">Каждые 3 часа</option></select></div>
+          <label class="row-item"><div class="ri-text"><div>Плавная смена</div><small>Новые обои проявляются поверх старых. На паузе в игре, от батареи и когда стол закрыт, обои меняются сразу.</small></div>
+            <span class="switch"><input type="checkbox" data-setting="fade"><i></i></span></label>
           <label class="row-item"><div class="ri-text"><div>Вперемешку</div><small>Следующие обои выбираются случайно.</small></div>
             <span class="switch"><input type="checkbox" data-setting="shuffle"><i></i></span></label>
           <label class="row-item"><div class="ri-text"><div>Обои день и ночь</div><small>Днём одни обои, ночью другие. Ночные добавляются на вкладке «Обои».</small></div>
@@ -130,7 +132,7 @@
         <h2>Как это устроено</h2>
         <div class="list">
           <div class="row-item"><div class="ri-text"><div>Без браузера внутри</div><small>Обои рисует маленький нативный процесс: Media Foundation и видеокарта для видео, сама Windows — для картинок. Это окно настроек можно закрыть — обои останутся, а память от окна освободится.</small></div></div>
-          <div class="row-item"><div class="ri-text"><div>Картинка — почти 0 МБ</div><small>Готовый кадр отдаём Windows и тут же забываем: хранить его в своей памяти не нужно.</small></div></div>
+          <div class="row-item"><div class="ri-text"><div>Картинка — один готовый кадр</div><small>Он лежит в памяти, чтобы рабочий стол мог перерисоваться: около 8 МБ для экрана Full HD и 32 МБ для 4K. Процессор при этом не занят.</small></div></div>
         </div>
       </section>
 
@@ -144,6 +146,13 @@
             <span class="switch"><input type="checkbox" data-setting="autostart"><i></i></span></label>
           <div class="row-item"><div class="ri-text"><div>Выключить обои</div><small>Вернуть обычные обои Windows. Включить снова — кнопкой «Добавить обои» или из меню «Пуск».</small></div>
             <button class="btn ghost sm" id="quitEngine">Выключить</button></div>
+        </div>
+        <h2>Горячие клавиши</h2>
+        <div class="list">
+          <div class="row-item"><div class="ri-text"><div>Пауза и продолжение</div><small id="keyPauseHint"></small></div>
+            <button class="key" id="keyPause"></button></div>
+          <div class="row-item"><div class="ri-text"><div>Следующие обои</div><small id="keyNextHint"></small></div>
+            <button class="key" id="keyNext"></button></div>
         </div>
         <h2>Внешний вид</h2>
         <div class="list">
@@ -202,6 +211,17 @@
         <button class="btn ghost" id="mCancel">Отмена</button>
         <button class="btn primary" id="mOk">Да</button>
       </div>
+    </div>
+  </div>
+  <div class="modal hidden" id="optModal">
+    <div class="modal-box">
+      <h3>Настройки этих обоев</h3>
+      <p id="optName" data-raw></p>
+      <div class="list">
+        <div class="row-item"><div class="ri-text"><div>Заполнение</div></div><select id="optFill"></select></div>
+        <div class="row-item" id="optSpeedRow"><div class="ri-text"><div>Скорость видео</div></div><select id="optSpeed"></select></div>
+      </div>
+      <div class="modal-actions"><button class="btn primary" id="optOk">Готово</button></div>
     </div>
   </div>
   <div class="drop hidden" id="drop"><div>Отпустите, чтобы добавить обои</div></div>

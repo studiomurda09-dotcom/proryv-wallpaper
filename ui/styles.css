@@ -236,6 +236,15 @@ body.theme-light .modal-box, body.theme-light .toast { box-shadow: 0 10px 30px r
 .tile .x { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border-radius: 50%; border: 0; background: rgba(0,0,0,.6); color: #fff; display: none; place-items: center; padding: 0; }
 .tile:hover .x { display: grid; }
 .tile .x svg.i { width: 14px; height: 14px; }
+.tile .gear { position: absolute; top: 6px; left: 6px; width: 26px; height: 26px; border-radius: 50%; border: 0; background: rgba(0,0,0,.6); color: #fff; display: none; place-items: center; padding: 0; }
+.tile:hover .gear, .tile .gear.on { display: grid; }
+.tile .gear.on { background: var(--accent); color: var(--accent-fg); }
+.tile .gear svg.i { width: 14px; height: 14px; }
+.tile .why { margin: 0; padding: 0 10px 8px; color: var(--err); font-size: 11px; line-height: 1.35; }
+.tile .why:empty { display: none; }
+.tile.drag { opacity: .55; border-color: var(--accent); border-style: dashed; }
+.grid.dragging, .grid.dragging * { cursor: grabbing; }
+.grid.dragging .x, .grid.dragging .gear:not(.on) { display: none; }
 .tile.add { display: grid; place-items: center; min-height: 140px; border-style: dashed; color: var(--text-3); background: none; font: 600 13px var(--font); }
 .tile.add:hover { color: var(--text); border-color: var(--accent); }
 .tile.add svg.i { width: 26px; height: 26px; display: block; margin: 0 auto 6px; }
@@ -249,3 +258,17 @@ body.theme-light .modal-box, body.theme-light .toast { box-shadow: 0 10px 30px r
 .seg button { border: 0; background: none; color: var(--text-2); font: inherit; font-size: 13px; padding: 6px 14px; border-radius: 6px; cursor: pointer; }
 .seg button:hover { color: var(--text); }
 .seg button.on { background: var(--accent); color: var(--accent-fg); }
+
+/* Горячие клавиши — как в Soundpad */
+.key { min-width: 130px; height: 30px; padding: 0 12px; border-radius: 7px; border: 1px dashed var(--control-border); background: none; color: var(--text-3); font: 12px var(--mono); white-space: nowrap; transition: background .12s, border-color .12s, color .12s; }
+.key:hover { color: var(--text); border-color: var(--accent); }
+.key.set { border-style: solid; background: var(--control); color: var(--text); }
+.key.rec { border-style: solid; border-color: var(--accent); color: var(--text); }
+.key.bad { border-color: var(--err); color: var(--err); }
+.key:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.warn-text { color: var(--err); }
+
+#optModal .list { margin-bottom: 20px; }
+#optModal p { margin: 0 0 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#optModal select { width: 215px; text-overflow: ellipsis; }
+body.theme-light .tile .why, body.theme-light .warn-text, body.theme-light .key.bad { color: #c62828; }
